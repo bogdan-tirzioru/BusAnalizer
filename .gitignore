@@ -10,3 +10,9 @@
 **/Release/
 **/.settings/
 **/.mxproject
+
+# Windows shell crash dumps
+*.stackdump
+
+# Vendor packages (download from the vendor instead)
+en.stsw-*.zip

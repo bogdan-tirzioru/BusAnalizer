@@ -1,5 +1,7 @@
 #include "stm32h7xx_hal.h"
 #include "console.h"
+#include "traffic.h"
+#include "usb_console.h"
 
 #include <stdio.h>
 #include <stdint.h>
@@ -14,94 +16,106 @@ extern HAL_StatusTypeDef Generator_CAN_ApplyConfig(
         uint8_t can_fd,
         uint32_t nominal_bitrate,
         uint32_t data_bitrate);
+extern HAL_StatusTypeDef Generator_CAN_Drain(void);
+extern HAL_StatusTypeDef Generator_CAN_Reinit(void);
+extern void Generator_CAN_ResetStatistics(void);
 extern void Generator_CAN_PrintStatus(void);
 
-#define STRESS_CONTROL_MAX_FPS          4300U
-#define STRESS_CONTROL_DEFAULT_PERCENT  100U
-#define STRESS_CONTROL_CREDIT_SCALE     1000U
-#define STRESS_CONTROL_MAX_CREDIT       (32U * STRESS_CONTROL_CREDIT_SCALE)
 #define STRESS_CONTROL_COMMAND_SIZE     48U
+#define STRESS_CONTROL_UART_RING_SIZE   512U   /* power of two */
+#define STRESS_CONTROL_DONE_SETTLE_NS   1000000ULL
 
-#define CAN_BITRATE_500K  500000UL
-#define CAN_BITRATE_1M   1000000UL
-#define CAN_DBITRATE_2M  2000000UL
-#define CAN_DBITRATE_5M  5000000UL
-
-static uint32_t stress_percent = STRESS_CONTROL_DEFAULT_PERCENT;
-static uint32_t stress_credit = 0U;
-static uint32_t stress_last_tick = 0U;
-static uint8_t stress_initialized = 0U;
-
-static char command_line[STRESS_CONTROL_COMMAND_SIZE];
-static uint8_t command_length = 0U;
-
-static uint32_t StressControl_TargetFps(void)
+typedef struct
 {
-    if (stress_percent >= 100U)
-    {
-        return STRESS_CONTROL_MAX_FPS;
-    }
+    char text[STRESS_CONTROL_COMMAND_SIZE];
+    uint8_t length;
+    uint8_t too_long;
+} CommandLine;
 
-    return (STRESS_CONTROL_MAX_FPS * stress_percent + 50U) / 100U;
+static TrafficConfig traffic_config;
+static TrafficState traffic_state = TRAFFIC_RUNNING;
+static TrafficPacer traffic_pacer;
+static uint32_t traffic_sent = 0U;          /* frames queued in this run */
+static uint8_t traffic_done_reported = 1U;
+static uint64_t traffic_done_ns = 0U;
+
+static CommandLine uart_line;
+static CommandLine usb_line;
+static uint8_t uart_ring[STRESS_CONTROL_UART_RING_SIZE];
+static uint32_t uart_ring_head = 0U;
+static uint32_t uart_ring_tail = 0U;
+
+/* Monotonic time from the CPU cycle counter. The 32-bit counter wraps every
+ * 10 s at 400 MHz; the main loop calls this far more often. */
+static uint64_t StressControl_NowNs(void)
+{
+    static uint32_t last_cycles = 0U;
+    static uint64_t total_cycles = 0U;
+    uint32_t cycles = DWT->CYCCNT;
+
+    total_cycles += (uint32_t)(cycles - last_cycles);
+    last_cycles = cycles;
+
+    return (total_cycles * 1000U) / (SystemCoreClock / 1000000U);
+}
+
+static uint8_t StressControl_TxIdle(void)
+{
+    return (hfdcan1.Instance->TXBRP == 0U) ? 1U : 0U;
 }
 
 static void StressControl_SendText(const char *text)
 {
-    uint16_t length = 0U;
+    size_t length = strlen(text);
 
-    if (text == NULL)
+    while (length != 0U)
     {
-        return;
-    }
+        uint16_t part = (length > CONSOLE_MAX_MESSAGE) ?
+                        CONSOLE_MAX_MESSAGE : (uint16_t)length;
 
-    while ((text[length] != '\0') && (length < 383U))
-    {
-        length++;
+        (void)Console_UART_Transmit(&huart1, (const uint8_t *)text, part, 0U);
+        text += part;
+        length -= part;
     }
-
-    (void)Console_UART_Transmit(
-        &huart1,
-        (const uint8_t *)text,
-        length,
-        0U);
 }
 
-static void StressControl_PrintCurrent(void)
+static void StressControl_PrintTraffic(void)
 {
-    char msg[160];
-    int length;
+    char msg[224];
 
-    if (stress_percent == 0U)
+    if (Traffic_Describe(&traffic_config, traffic_state,
+                         msg, sizeof(msg)) > 0)
     {
-        length = snprintf(
-            msg,
-            sizeof(msg),
-            "STRESS set=0%% mode=PAUSED\r\n");
+        StressControl_SendText(msg);
     }
-    else if (stress_percent >= 100U)
+}
+
+static void StressControl_PrintStress(void)
+{
+    char msg[96];
+
+    if (traffic_state == TRAFFIC_STOPPED)
     {
-        length = snprintf(
-            msg,
-            sizeof(msg),
-            "STRESS set=100%% mode=MAX\r\n");
+        StressControl_SendText("STRESS set=0% mode=PAUSED\r\n");
+    }
+    else if (traffic_config.pace != TRAFFIC_PACE_STRESS)
+    {
+        /* The TRAFFIC line has the rate or gap. */
+        return;
+    }
+    else if (traffic_config.stress_percent >= 100U)
+    {
+        StressControl_SendText("STRESS set=100% mode=MAX\r\n");
     }
     else
     {
-        length = snprintf(
+        (void)snprintf(
             msg,
             sizeof(msg),
             "STRESS set=%lu%% target~%lu frame/s\r\n",
-            (unsigned long)stress_percent,
-            (unsigned long)StressControl_TargetFps());
-    }
-
-    if (length > 0)
-    {
-        (void)Console_UART_Transmit(
-            &huart1,
-            (const uint8_t *)msg,
-            (uint16_t)length,
-            0U);
+            (unsigned long)traffic_config.stress_percent,
+            (unsigned long)Traffic_StressFps(traffic_config.stress_percent));
+        StressControl_SendText(msg);
     }
 }
 
@@ -109,66 +123,142 @@ static void StressControl_PrintHelp(void)
 {
     StressControl_SendText(
         "Commands:\r\n"
-        "  0..100             stress level\r\n"
-        "  can classic 500k\r\n"
-        "  can classic 1m\r\n"
-        "  can fd 500k 2m\r\n"
-        "  can fd 500k 5m\r\n"
-        "  can fd 1m 2m\r\n"
-        "  can fd 1m 5m\r\n"
-        "  can status\r\n");
+        " Bus (resets the frame settings below)\r\n"
+        "  can classic <125k|250k|500k|1m>\r\n"
+        "  can fd <125k|250k|500k|1m> <1m|2m|4m|5m>\r\n"
+        "  can status\r\n"
+        " When to send\r\n"
+        "  0..100                     stress level, 0 = pause\r\n"
+        "  rate <frame/s>             1..20000, evenly spaced\r\n"
+        "  gap <time> [<max>]         idle time between frames, random up to max\r\n"
+        "  burst <n> <time> [<max>]   n frames back to back, then idle\r\n"
+        "  count <n>                  stop after n frames, 0 = no limit\r\n"
+        "  stop | start               start begins again at frame 0\r\n"
+        " What to send\r\n"
+        "  id [ext] <hex> [<last>]    one ID or a range\r\n"
+        "  len <bytes> [<last>]       or len all\r\n"
+        "  frame classic|fd|brs|mix\r\n"
+        "  data count|random|<hex byte>\r\n"
+        " defaults                    settings after reset\r\n"
+        "Times: 500us 20ms 1s\r\n");
 }
 
-static void StressControl_SetLevel(uint32_t percent)
+static void StressControl_Resume(void)
 {
-    if (percent > 100U)
+    if (traffic_state == TRAFFIC_STOPPED)
     {
-        StressControl_SendText(
-            "STRESS invalid: enter a value from 0 to 100\r\n");
-        return;
+        traffic_state = TRAFFIC_RUNNING;
     }
+    Traffic_PacerReset(&traffic_pacer, &traffic_config, StressControl_NowNs());
+}
 
-    stress_percent = percent;
-    stress_credit = 0U;
-    stress_last_tick = HAL_GetTick();
+/* Let queued frames leave the bus while the old plan still validates them,
+ * then restart the counter and statistics. */
+static HAL_StatusTypeDef StressControl_RestartCounter(void)
+{
+    HAL_StatusTypeDef status = HAL_OK;
 
-    StressControl_PrintCurrent();
+    if (Generator_CAN_Drain() != HAL_OK)
+    {
+        /* Nobody acknowledges, or bus-off: drop the queue. */
+        status = Generator_CAN_Reinit();
+    }
+    Generator_CAN_ResetStatistics();
+    return status;
 }
 
 static uint8_t StressControl_ParsePercent(const char *text, uint32_t *value)
 {
     uint32_t parsed = 0U;
-    uint32_t i = 0U;
 
-    if ((text == NULL) || (value == NULL) || (text[0] == '\0'))
+    if (*text == '\0')
     {
         return 0U;
     }
 
-    while (text[i] != '\0')
+    while (*text != '\0')
     {
-        if ((text[i] < '0') || (text[i] > '9'))
+        if ((*text < '0') || (*text > '9'))
         {
             return 0U;
         }
 
-        parsed = (parsed * 10U) + (uint32_t)(text[i] - '0');
+        parsed = (parsed * 10U) + (uint32_t)(*text - '0');
         if (parsed > 100U)
         {
             return 0U;
         }
-        i++;
+        text++;
     }
 
     *value = parsed;
     return 1U;
 }
 
-static void StressControl_ApplyCanCommand(
+static void StressControl_SetLevel(uint32_t percent)
+{
+    if (percent == 0U)
+    {
+        /* A finished run stays finished. */
+        if (traffic_state == TRAFFIC_RUNNING)
+        {
+            traffic_state = TRAFFIC_STOPPED;
+        }
+        StressControl_SendText("STRESS set=0% mode=PAUSED\r\n");
+        return;
+    }
+
+    traffic_config.pace = TRAFFIC_PACE_STRESS;
+    traffic_config.stress_percent = percent;
+    StressControl_Resume();
+    StressControl_PrintStress();
+    if (traffic_state == TRAFFIC_DONE)
+    {
+        StressControl_PrintTraffic();
+    }
+}
+
+static uint8_t StressControl_ParseBitrate(const char **text, uint32_t *bitrate)
+{
+    static const struct
+    {
+        const char *name;
+        uint32_t bitrate;
+    } rates[] =
+    {
+        { "125k", 125000U }, { "250k", 250000U }, { "500k", 500000U },
+        { "1m", 1000000U }, { "2m", 2000000U }, { "4m", 4000000U },
+        { "5m", 5000000U }
+    };
+    uint32_t i;
+
+    for (i = 0U; i < (sizeof(rates) / sizeof(rates[0])); i++)
+    {
+        size_t length = strlen(rates[i].name);
+
+        if ((strncmp(*text, rates[i].name, length) == 0) &&
+            (((*text)[length] == ' ') || ((*text)[length] == '\0')))
+        {
+            *bitrate = rates[i].bitrate;
+            *text += length;
+            if (**text == ' ')
+            {
+                (*text)++;
+            }
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
+static void StressControl_ApplyCan(
         uint8_t can_fd,
         uint32_t nominal_bitrate,
         uint32_t data_bitrate)
 {
+    /* Old frames leave first, so the analyzer sees no broken frame. */
+    (void)Generator_CAN_Drain();
+
     if (Generator_CAN_ApplyConfig(
             can_fd,
             nominal_bitrate,
@@ -178,72 +268,196 @@ static void StressControl_ApplyCanCommand(
     }
 }
 
+/* "can classic <rate>" and "can fd <rate> <data rate>" */
+static uint8_t StressControl_HandleCan(const char *command)
+{
+    const char *text;
+    uint32_t nominal;
+    uint32_t data = 0U;
+    uint8_t can_fd;
+
+    if (strncmp(command, "can classic ", 12U) == 0)
+    {
+        can_fd = 0U;
+        text = command + 12U;
+    }
+    else if (strncmp(command, "can fd ", 7U) == 0)
+    {
+        can_fd = 1U;
+        text = command + 7U;
+    }
+    else
+    {
+        return 0U;
+    }
+
+    if ((StressControl_ParseBitrate(&text, &nominal) == 0U) ||
+        (nominal > 1000000U))
+    {
+        return 0U;
+    }
+
+    if ((can_fd != 0U) &&
+        ((StressControl_ParseBitrate(&text, &data) == 0U) ||
+         (data < 1000000U)))
+    {
+        return 0U;
+    }
+
+    if (*text != '\0')
+    {
+        return 0U;
+    }
+
+    StressControl_ApplyCan(can_fd, nominal, data);
+    return 1U;
+}
+
+static void StressControl_HandleTraffic(const char *command)
+{
+    TrafficConfig next = traffic_config;
+    const char *usage;
+
+    switch (Traffic_Parse(command, &next, &usage))
+    {
+    case TRAFFIC_CMD_PACE:
+        traffic_config = next;
+        StressControl_Resume();
+        break;
+
+    case TRAFFIC_CMD_PLAN:
+        if (StressControl_RestartCounter() != HAL_OK)
+        {
+            StressControl_SendText("CAN command failed\r\n");
+        }
+        traffic_config = next;
+        if (traffic_state == TRAFFIC_DONE)
+        {
+            traffic_state = TRAFFIC_STOPPED;
+        }
+        break;
+
+    case TRAFFIC_CMD_START:
+        if (StressControl_RestartCounter() != HAL_OK)
+        {
+            StressControl_SendText("CAN command failed\r\n");
+        }
+        traffic_state = TRAFFIC_RUNNING;
+        break;
+
+    case TRAFFIC_CMD_STOP:
+        /* A finished run stays finished. */
+        if (traffic_state == TRAFFIC_RUNNING)
+        {
+            traffic_state = TRAFFIC_STOPPED;
+        }
+        break;
+
+    case TRAFFIC_CMD_INVALID:
+        StressControl_SendText("TRAFFIC invalid, use: ");
+        StressControl_SendText(usage);
+        StressControl_SendText("\r\n");
+        return;
+
+    default:
+        StressControl_SendText("Unknown command. Type ? for help.\r\n");
+        return;
+    }
+
+    StressControl_PrintTraffic();
+}
+
 static void StressControl_HandleCommand(const char *command)
 {
     uint32_t percent;
 
-    if ((command == NULL) || (command[0] == '\0'))
-    {
-        return;
-    }
-
     if (StressControl_ParsePercent(command, &percent) != 0U)
     {
         StressControl_SetLevel(percent);
-        return;
     }
-
-    if (strcmp(command, "can classic 500k") == 0)
-    {
-        StressControl_ApplyCanCommand(0U, CAN_BITRATE_500K, 0U);
-        return;
-    }
-
-    if (strcmp(command, "can classic 1m") == 0)
-    {
-        StressControl_ApplyCanCommand(0U, CAN_BITRATE_1M, 0U);
-        return;
-    }
-
-    if (strcmp(command, "can fd 500k 2m") == 0)
-    {
-        StressControl_ApplyCanCommand(
-            1U, CAN_BITRATE_500K, CAN_DBITRATE_2M);
-        return;
-    }
-
-    if (strcmp(command, "can fd 500k 5m") == 0)
-    {
-        StressControl_ApplyCanCommand(
-            1U, CAN_BITRATE_500K, CAN_DBITRATE_5M);
-        return;
-    }
-
-    if (strcmp(command, "can fd 1m 2m") == 0)
-    {
-        StressControl_ApplyCanCommand(
-            1U, CAN_BITRATE_1M, CAN_DBITRATE_2M);
-        return;
-    }
-
-    if (strcmp(command, "can fd 1m 5m") == 0)
-    {
-        StressControl_ApplyCanCommand(
-            1U, CAN_BITRATE_1M, CAN_DBITRATE_5M);
-        return;
-    }
-
-    if (strcmp(command, "can status") == 0)
+    else if (strcmp(command, "can status") == 0)
     {
         Generator_CAN_PrintStatus();
-        StressControl_PrintCurrent();
-        return;
+        StressControl_PrintStress();
+        StressControl_PrintTraffic();
     }
-
-    StressControl_SendText("Unknown command. Type ? for help.\r\n");
+    else if (strcmp(command, "defaults") == 0)
+    {
+        Traffic_DefaultPace(&traffic_config);
+        traffic_state = TRAFFIC_RUNNING;
+        StressControl_ApplyCan(1U, 1000000U, 5000000U);
+        StressControl_PrintTraffic();
+    }
+    else if (StressControl_HandleCan(command) == 0U)
+    {
+        StressControl_HandleTraffic(command);
+    }
 }
 
-static void StressControl_PollConsole(void)
+static void StressControl_HandleByte(CommandLine *line, uint8_t ch)
+{
+    if ((ch == (uint8_t)'\r') || (ch == (uint8_t)'\n'))
+    {
+        while ((line->length != 0U) && (line->text[line->length - 1U] == ' '))
+        {
+            line->length--;
+        }
+        line->text[line->length] = '\0';
+
+        if (line->too_long != 0U)
+        {
+            StressControl_SendText("Command too long\r\n");
+        }
+        else if (line->length != 0U)
+        {
+            StressControl_HandleCommand(line->text);
+        }
+
+        line->length = 0U;
+        line->too_long = 0U;
+    }
+    else if ((ch == (uint8_t)'?') && (line->length == 0U))
+    {
+        StressControl_PrintHelp();
+    }
+    else if ((ch == 0x08U) || (ch == 0x7FU))
+    {
+        if (line->length != 0U)
+        {
+            line->length--;
+        }
+    }
+    else if (((ch >= 0x20U) && (ch <= 0x7EU)) || (ch == (uint8_t)'\t'))
+    {
+        if (ch == (uint8_t)'\t')
+        {
+            ch = (uint8_t)' ';
+        }
+
+        if ((ch >= (uint8_t)'A') && (ch <= (uint8_t)'Z'))
+        {
+            ch = (uint8_t)(ch + ((uint8_t)'a' - (uint8_t)'A'));
+        }
+
+        /* One space between words, none in front. */
+        if ((ch == (uint8_t)' ') &&
+            ((line->length == 0U) || (line->text[line->length - 1U] == ' ')))
+        {
+            return;
+        }
+
+        if (line->length < (STRESS_CONTROL_COMMAND_SIZE - 1U))
+        {
+            line->text[line->length++] = (char)ch;
+        }
+        else
+        {
+            line->too_long = 1U;
+        }
+    }
+}
+
+void StressControl_PumpUart(void)
 {
     /*
      * USART RX is polled directly so runtime commands do not add a blocking
@@ -253,57 +467,10 @@ static void StressControl_PollConsole(void)
     {
         uint8_t ch = (uint8_t)(huart1.Instance->RDR & 0xFFU);
 
-        if ((ch == (uint8_t)'\r') || (ch == (uint8_t)'\n'))
+        if ((uart_ring_head - uart_ring_tail) < STRESS_CONTROL_UART_RING_SIZE)
         {
-            if (command_length != 0U)
-            {
-                while ((command_length != 0U) &&
-                       (command_line[command_length - 1U] == ' '))
-                {
-                    command_length--;
-                }
-
-                command_line[command_length] = '\0';
-                StressControl_HandleCommand(command_line);
-                command_length = 0U;
-            }
-        }
-        else if ((ch == (uint8_t)'?') && (command_length == 0U))
-        {
-            StressControl_PrintHelp();
-        }
-        else if ((ch == 0x08U) || (ch == 0x7FU))
-        {
-            if (command_length != 0U)
-            {
-                command_length--;
-            }
-        }
-        else if ((ch == (uint8_t)' ') || (ch == (uint8_t)'\t'))
-        {
-            if ((command_length != 0U) &&
-                (command_line[command_length - 1U] != ' ') &&
-                (command_length < (STRESS_CONTROL_COMMAND_SIZE - 1U)))
-            {
-                command_line[command_length++] = ' ';
-            }
-        }
-        else if ((ch >= 0x20U) && (ch <= 0x7EU))
-        {
-            if ((ch >= (uint8_t)'A') && (ch <= (uint8_t)'Z'))
-            {
-                ch = (uint8_t)(ch + ((uint8_t)'a' - (uint8_t)'A'));
-            }
-
-            if (command_length < (STRESS_CONTROL_COMMAND_SIZE - 1U))
-            {
-                command_line[command_length++] = (char)ch;
-            }
-            else
-            {
-                command_length = 0U;
-                StressControl_SendText("Command too long\r\n");
-            }
+            uart_ring[uart_ring_head % STRESS_CONTROL_UART_RING_SIZE] = ch;
+            uart_ring_head++;
         }
     }
 
@@ -313,66 +480,106 @@ static void StressControl_PollConsole(void)
     }
 }
 
-static void StressControl_Update(void)
+void StressControl_Poll(void)
 {
-    uint32_t now;
-    uint32_t elapsed_ms;
-    uint32_t target_fps;
-    uint64_t new_credit;
+    uint8_t ch;
 
-    if (stress_initialized == 0U)
+    StressControl_PumpUart();
+
+    while (uart_ring_tail != uart_ring_head)
     {
-        stress_initialized = 1U;
-        stress_last_tick = HAL_GetTick();
-
-        StressControl_SendText(
-            "Runtime console ready: type ? for commands\r\n");
-        StressControl_PrintCurrent();
+        ch = uart_ring[uart_ring_tail % STRESS_CONTROL_UART_RING_SIZE];
+        uart_ring_tail++;
+        StressControl_HandleByte(&uart_line, ch);
     }
 
-    StressControl_PollConsole();
-
-    if ((stress_percent == 0U) || (stress_percent >= 100U))
+    while (UsbConsole_ReadByte(&ch) != 0U)
     {
-        stress_credit = 0U;
-        stress_last_tick = HAL_GetTick();
-        return;
+        StressControl_HandleByte(&usb_line, ch);
     }
 
-    now = HAL_GetTick();
-    elapsed_ms = now - stress_last_tick;
+    UsbConsole_Poll();
+}
 
-    if (elapsed_ms == 0U)
+void StressControl_Init(void)
+{
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->LAR = 0xC5ACCE55U;
+    DWT->CYCCNT = 0U;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+    Traffic_DefaultPace(&traffic_config);
+    Traffic_DefaultPlan(&traffic_config, 1U);
+    traffic_state = TRAFFIC_RUNNING;
+    Traffic_PacerReset(&traffic_pacer, &traffic_config, StressControl_NowNs());
+
+    StressControl_SendText(
+        "Runtime console ready: type ? for commands\r\n");
+    StressControl_PrintStress();
+}
+
+const TrafficConfig *StressControl_GetConfig(void)
+{
+    return &traffic_config;
+}
+
+void StressControl_CounterRestarted(void)
+{
+    traffic_sent = 0U;
+    traffic_done_reported = 0U;
+    if (traffic_state == TRAFFIC_DONE)
     {
-        return;
+        traffic_state = TRAFFIC_STOPPED;
+    }
+    Traffic_PacerReset(&traffic_pacer, &traffic_config, StressControl_NowNs());
+}
+
+void StressControl_BusConfigured(uint8_t can_fd)
+{
+    Traffic_DefaultPlan(&traffic_config, can_fd);
+}
+
+uint8_t StressControl_TakeDoneEvent(void)
+{
+    if ((traffic_state != TRAFFIC_DONE) || (traffic_done_reported != 0U))
+    {
+        return 0U;
     }
 
-    stress_last_tick = now;
-    target_fps = StressControl_TargetFps();
-
-    new_credit =
-        (uint64_t)stress_credit +
-        ((uint64_t)target_fps * (uint64_t)elapsed_ms);
-
-    if (new_credit > STRESS_CONTROL_MAX_CREDIT)
+    if (StressControl_TxIdle() == 0U)
     {
-        stress_credit = STRESS_CONTROL_MAX_CREDIT;
+        traffic_done_ns = StressControl_NowNs();
+        return 0U;
     }
-    else
+
+    if ((StressControl_NowNs() - traffic_done_ns) < STRESS_CONTROL_DONE_SETTLE_NS)
     {
-        stress_credit = (uint32_t)new_credit;
+        return 0U;
     }
+
+    traffic_done_reported = 1U;
+    return 1U;
 }
 
 HAL_StatusTypeDef StressControl_FDCAN_Start(
         FDCAN_HandleTypeDef *hfdcan)
 {
-    /* TDC is required only for the FDCAN1 CAN FD+BRS transmitter. */
+    /* TDC is required only for the FDCAN1 CAN FD+BRS transmitter, and is
+     * specified only for data prescalers 1 and 2 (1 Mbit/s uses 4). */
     if ((hfdcan == &hfdcan1) &&
         (hfdcan->Init.FrameFormat == FDCAN_FRAME_FD_BRS))
     {
         uint32_t tdc_offset =
             hfdcan->Init.DataPrescaler * hfdcan->Init.DataTimeSeg1;
+
+        if (hfdcan->Init.DataPrescaler > 2U)
+        {
+            if (HAL_FDCAN_DisableTxDelayCompensation(hfdcan) != HAL_OK)
+            {
+                return HAL_ERROR;
+            }
+            return HAL_FDCAN_Start(hfdcan);
+        }
 
         if (HAL_FDCAN_ConfigTxDelayCompensation(
                 hfdcan,
@@ -391,49 +598,34 @@ HAL_StatusTypeDef StressControl_FDCAN_Start(
     return HAL_FDCAN_Start(hfdcan);
 }
 
-uint32_t StressControl_GetLevelPercent(void)
-{
-    return stress_percent;
-}
-
-uint32_t StressControl_GetTargetFramesPerSecond(void)
-{
-    return StressControl_TargetFps();
-}
-
 uint32_t StressControl_FDCAN_GetTxFifoFreeLevel(
         FDCAN_HandleTypeDef *hfdcan)
 {
-    uint32_t actual_free;
-    uint32_t allowed_frames;
-
-    actual_free = HAL_FDCAN_GetTxFifoFreeLevel(hfdcan);
+    uint32_t free_level = HAL_FDCAN_GetTxFifoFreeLevel(hfdcan);
+    uint32_t allowed;
 
     if (hfdcan != &hfdcan1)
     {
-        return actual_free;
+        return free_level;
     }
 
-    StressControl_Update();
-
-    if (stress_percent >= 100U)
-    {
-        return actual_free;
-    }
-
-    if (stress_percent == 0U)
+    if (traffic_state != TRAFFIC_RUNNING)
     {
         return 0U;
     }
 
-    allowed_frames = stress_credit / STRESS_CONTROL_CREDIT_SCALE;
+    allowed = Traffic_PacerAllowed(&traffic_pacer,
+                                   &traffic_config,
+                                   StressControl_NowNs(),
+                                   StressControl_TxIdle());
 
-    if (allowed_frames > actual_free)
+    if ((traffic_config.count != 0U) &&
+        (allowed > (traffic_config.count - traffic_sent)))
     {
-        allowed_frames = actual_free;
+        allowed = traffic_config.count - traffic_sent;
     }
 
-    return allowed_frames;
+    return (allowed < free_level) ? allowed : free_level;
 }
 
 HAL_StatusTypeDef StressControl_FDCAN_AddMessageToTxFifoQ(
@@ -443,35 +635,24 @@ HAL_StatusTypeDef StressControl_FDCAN_AddMessageToTxFifoQ(
 {
     HAL_StatusTypeDef status;
 
-    if (hfdcan != &hfdcan1)
-    {
-        return HAL_FDCAN_AddMessageToTxFifoQ(
-            hfdcan,
-            pTxHeader,
-            pTxData);
-    }
-
-    StressControl_Update();
-
-    if (stress_percent == 0U)
-    {
-        return HAL_BUSY;
-    }
-
-    if ((stress_percent < 100U) &&
-        (stress_credit < STRESS_CONTROL_CREDIT_SCALE))
-    {
-        return HAL_BUSY;
-    }
-
     status = HAL_FDCAN_AddMessageToTxFifoQ(
         hfdcan,
         pTxHeader,
         pTxData);
 
-    if ((status == HAL_OK) && (stress_percent < 100U))
+    if ((status == HAL_OK) && (hfdcan == &hfdcan1))
     {
-        stress_credit -= STRESS_CONTROL_CREDIT_SCALE;
+        uint64_t now = StressControl_NowNs();
+
+        Traffic_PacerQueued(&traffic_pacer, &traffic_config, now);
+        traffic_sent++;
+
+        if ((traffic_config.count != 0U) &&
+            (traffic_sent >= traffic_config.count))
+        {
+            traffic_state = TRAFFIC_DONE;
+            traffic_done_ns = now;
+        }
     }
 
     return status;

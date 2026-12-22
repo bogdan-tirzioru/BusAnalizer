@@ -28,7 +28,9 @@ typedef enum
     TRAFFIC_FRAME_CLASSIC = 0,
     TRAFFIC_FRAME_FD,          /* CAN FD without bit rate switch */
     TRAFFIC_FRAME_BRS,         /* CAN FD with bit rate switch    */
-    TRAFFIC_FRAME_MIX          /* classic, FD, FD+BRS in turn    */
+    TRAFFIC_FRAME_MIX,         /* FD bus: classic, FD, FD+BRS in turn;
+                                  classic bus: data, remote in turn */
+    TRAFFIC_FRAME_REMOTE       /* classic remote frame, carries no data */
 } TrafficFrameKind;
 
 typedef enum
@@ -68,8 +70,9 @@ typedef struct
     uint8_t extended;
     uint8_t fd;
     uint8_t brs;
-    uint8_t dlc;               /* 0..15 */
-    uint8_t length;            /* bytes */
+    uint8_t remote;
+    uint8_t dlc;               /* 0..15; remote: the length asked for */
+    uint8_t length;            /* data bytes, 0 in a remote frame */
     uint8_t data[64];
 } TrafficFrame;
 
@@ -115,6 +118,14 @@ void Traffic_BuildFrame(const TrafficConfig *config,
 uint32_t Traffic_CounterFromData(const uint8_t *data,
                                  uint32_t length,
                                  uint32_t expected);
+
+/* A remote frame has no data and so no counter: the first frame of the plan
+ * from <expected> on that looks the same, or <expected> when none does. */
+uint32_t Traffic_CounterFromRemote(const TrafficConfig *config,
+                                   uint32_t id,
+                                   uint8_t extended,
+                                   uint32_t dlc,
+                                   uint32_t expected);
 
 /* Longest payload of the plan in bytes. */
 uint32_t Traffic_MaxLength(const TrafficConfig *config);

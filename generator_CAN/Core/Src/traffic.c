@@ -12,6 +12,7 @@
 #define TRAFFIC_GAP_MAX_US        60000000U
 #define TRAFFIC_CATCH_UP_FRAMES   32U      /* one FDCAN TX FIFO */
 #define TRAFFIC_RANDOM_SEED       0x2545F491U
+#define TRAFFIC_REMOTE_SEARCH 256U   /* frames to look ahead after a loss */
 #define TRAFFIC_NS_PER_S          1000000000ULL
 
 #define TRAFFIC_ID_STD_MAX        0x7FFU
@@ -32,7 +33,7 @@ static const char usage_count[] = "count <frames>, 0 = no limit";
 static const char usage_id[]    = "id [ext] <hex> [<last hex>]";
 static const char usage_len[]   =
     "len <bytes> [<last bytes>] or len all (CAN FD: 0-8 12 16 20 24 32 48 64)";
-static const char usage_frame[] = "frame classic|fd|brs|mix (classic bus: classic)";
+static const char usage_frame[] = "frame classic|remote|mix, FD bus also fd|brs";
 static const char usage_data[]  = "data count|random|<hex byte>";
 
 /* ------------------------------------------------------------------------ */
@@ -307,6 +308,18 @@ static uint8_t Traffic_ParseFrame(const char *text, TrafficConfig *config)
         return 1U;
     }
 
+    if (strcmp(text, "remote") == 0)
+    {
+        config->frame = TRAFFIC_FRAME_REMOTE;
+        return 1U;
+    }
+
+    if (strcmp(text, "mix") == 0)
+    {
+        config->frame = TRAFFIC_FRAME_MIX;
+        return 1U;
+    }
+
     if (config->bus_fd == 0U)
     {
         return 0U;
@@ -319,10 +332,6 @@ static uint8_t Traffic_ParseFrame(const char *text, TrafficConfig *config)
     else if (strcmp(text, "brs") == 0)
     {
         config->frame = TRAFFIC_FRAME_BRS;
-    }
-    else if (strcmp(text, "mix") == 0)
-    {
-        config->frame = TRAFFIC_FRAME_MIX;
     }
     else
     {
@@ -497,7 +506,8 @@ uint32_t Traffic_MaxLength(const TrafficConfig *config)
 {
     uint32_t length = dlc_to_length[config->len_last];
 
-    if ((config->frame == TRAFFIC_FRAME_CLASSIC) && (length > 8U))
+    if (((config->frame == TRAFFIC_FRAME_CLASSIC) ||
+         (config->frame == TRAFFIC_FRAME_REMOTE)) && (length > 8U))
     {
         length = 8U;
     }
@@ -508,7 +518,7 @@ int Traffic_Describe(const TrafficConfig *config, TrafficState state,
                      char *text, size_t size)
 {
     static const char *const state_name[] = { "STOPPED", "RUNNING", "DONE" };
-    static const char *const frame_name[] = { "classic", "fd", "brs", "mix" };
+    static const char *const frame_name[] = { "classic", "fd", "brs", "mix", "remote" };
     char pace[48];
     char data[8];
 
@@ -581,7 +591,12 @@ void Traffic_BuildFrame(const TrafficConfig *config,
     frame->dlc = (uint8_t)(config->len_first + (index % len_count));
     index /= len_count;
 
-    if (kind == TRAFFIC_FRAME_MIX)
+    if ((kind == TRAFFIC_FRAME_MIX) && (config->bus_fd == 0U))
+    {
+        kind = ((index % 2U) == 0U) ? TRAFFIC_FRAME_CLASSIC : TRAFFIC_FRAME_REMOTE;
+        index /= 2U;
+    }
+    else if (kind == TRAFFIC_FRAME_MIX)
     {
         kind = (TrafficFrameKind)(index % 3U);
         index /= 3U;
@@ -589,7 +604,8 @@ void Traffic_BuildFrame(const TrafficConfig *config,
 
     frame->id = config->id_first + (index % id_count);
     frame->extended = config->id_extended;
-    frame->fd = (kind != TRAFFIC_FRAME_CLASSIC) ? 1U : 0U;
+    frame->remote = (kind == TRAFFIC_FRAME_REMOTE) ? 1U : 0U;
+    frame->fd = ((kind == TRAFFIC_FRAME_FD) || (kind == TRAFFIC_FRAME_BRS)) ? 1U : 0U;
     frame->brs = (kind == TRAFFIC_FRAME_BRS) ? 1U : 0U;
 
     if ((frame->fd == 0U) && (frame->dlc > TRAFFIC_DLC_8))
@@ -597,6 +613,13 @@ void Traffic_BuildFrame(const TrafficConfig *config,
         frame->dlc = TRAFFIC_DLC_8;
     }
     frame->length = dlc_to_length[frame->dlc];
+
+    if (frame->remote != 0U)
+    {
+        frame->length = 0U;
+        memset(frame->data, 0, 8U);
+        return;
+    }
 
     for (i = 0U; (i < 4U) && (i < frame->length); i++)
     {
@@ -643,6 +666,27 @@ uint32_t Traffic_CounterFromData(const uint8_t *data,
     }
 
     return expected + ((low - expected) & mask);
+}
+
+uint32_t Traffic_CounterFromRemote(const TrafficConfig *config,
+                                   uint32_t id,
+                                   uint8_t extended,
+                                   uint32_t dlc,
+                                   uint32_t expected)
+{
+    TrafficFrame frame;
+    uint32_t i;
+
+    for (i = 0U; i < TRAFFIC_REMOTE_SEARCH; i++)
+    {
+        Traffic_BuildFrame(config, expected + i, &frame);
+        if ((frame.remote != 0U) && (frame.id == id) &&
+            (frame.extended == extended) && (frame.dlc == dlc))
+        {
+            return expected + i;
+        }
+    }
+    return expected;
 }
 
 /* ------------------------------------------------------------------------ */

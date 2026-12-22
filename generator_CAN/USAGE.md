@@ -151,7 +151,9 @@ len all               every length the bus mode allows
 frame brs             CAN FD with bit rate switch (default on an FD bus)
 frame fd              CAN FD without bit rate switch
 frame classic         classic frames on an FD bus (at most 8 bytes)
-frame mix             classic, fd, brs in turn
+frame remote          classic remote frames: no data, `len` is the length asked for
+frame mix             FD bus: classic, fd, brs in turn
+                      classic bus: data frames and remote frames in turn
 data count            counter pattern (default)
 data random           pseudo random, same values every run
 data 00               every byte 00, or any other hex byte
@@ -170,6 +172,10 @@ Rules:
 - Changing what is sent restarts the frame counter and the statistics at 0.
 - With several lengths, types and IDs, the length changes fastest, then the
   type, then the ID: every combination is sent before the pattern repeats.
+- Remote frames exist only in classic CAN and carry no data, so no counter
+  either. They are checked by the order of ID and length: use an ID range or
+  `len all` to see which frame is missing. With a single ID and length only the
+  number of frames can be checked.
 - Payload bytes 0..3 always hold the frame counter, as many of them as fit.
 
 `can status` adds a line with the current settings:

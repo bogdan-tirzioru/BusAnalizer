@@ -137,7 +137,7 @@ static void StressControl_PrintHelp(void)
         " What to send\r\n"
         "  id [ext] <hex> [<last>]    one ID or a range\r\n"
         "  len <bytes> [<last>]       or len all\r\n"
-        "  frame classic|fd|brs|mix\r\n"
+        "  frame classic|remote|mix  (FD bus: also fd|brs)\r\n"
         "  data count|random|<hex byte>\r\n"
         " defaults                    settings after reset\r\n"
         "Times: 500us 20ms 1s\r\n");

@@ -91,6 +91,8 @@ static void TestParse(void)
 
     Defaults(&c, 0U);
     CHECK(Run(&c, "frame brs") == TRAFFIC_CMD_INVALID);
+    CHECK(Run(&c, "frame fd") == TRAFFIC_CMD_INVALID);
+    CHECK((Run(&c, "frame remote") == TRAFFIC_CMD_PLAN) && (c.frame == TRAFFIC_FRAME_REMOTE));
     CHECK(Run(&c, "len 12") == TRAFFIC_CMD_INVALID);
     CHECK((Run(&c, "len all") == TRAFFIC_CMD_PLAN) && (c.len_last == 8U));
 }
@@ -117,6 +119,39 @@ static void TestCombinations(void)
     }
     for (i = 0U; i < sizeof(seen); i++) n += ((uint8_t *)seen)[i];
     CHECK(n == 96U);
+}
+
+static void TestRemote(void)
+{
+    TrafficConfig c;
+    TrafficFrame f;
+    uint32_t i;
+
+    /* On an FD bus the default 64 bytes shrink to a request for 8. */
+    Defaults(&c, 1U);
+    (void)Run(&c, "frame remote");
+    Traffic_BuildFrame(&c, 5U, &f);
+    CHECK(f.remote && !f.fd && !f.brs && (f.dlc == 8U) && (f.length == 0U));
+    CHECK(Traffic_MaxLength(&c) == 8U);
+
+    /* Classic bus, mix: all lengths as data, then the same as remote. */
+    Defaults(&c, 0U);
+    (void)Run(&c, "len all");
+    (void)Run(&c, "frame mix");
+    (void)Run(&c, "id 100 102");
+    for (i = 0U; i < 54U; i++)
+    {
+        Traffic_BuildFrame(&c, i, &f);
+        CHECK(!f.fd && (f.remote == ((i / 9U) % 2U)) && (f.dlc == (i % 9U)));
+        CHECK(f.id == (0x100U + ((i / 18U) % 3U)));
+        if (f.remote)
+        {
+            CHECK(Traffic_CounterFromRemote(&c, f.id, 0U, f.dlc, i) == i);
+            if (i >= 12U) /* three frames lost before this one */
+                CHECK(Traffic_CounterFromRemote(&c, f.id, 0U, f.dlc, i - 3U) == i);
+        }
+    }
+    CHECK(Traffic_CounterFromRemote(&c, 0x200U, 0U, 1U, 77U) == 77U);
 }
 
 static void TestShortCounter(void)
@@ -224,6 +259,7 @@ static int PrintFrames(int argc, char **argv)
         Traffic_BuildFrame(&c, i, &f);
         printf("%lX %u %u %u ", (unsigned long)f.id, f.extended, f.fd, f.brs);
         for (k = 0U; k < f.length; k++) printf("%02X", f.data[k]);
+        if (f.remote) printf("R%u", f.dlc);
         printf("\n");
     }
     return 0;
@@ -239,6 +275,7 @@ int main(int argc, char **argv)
     TestLegacyFrame();
     TestParse();
     TestCombinations();
+    TestRemote();
     TestShortCounter();
     TestPacing();
     printf(failures ? "%d check(s) FAILED\n" : "traffic.c: all checks passed\n", failures);

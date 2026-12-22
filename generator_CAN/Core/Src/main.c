@@ -149,7 +149,8 @@ static void Generator_CAN_SetTxHeader(const TrafficFrame *frame)
   txHeader.Identifier = frame->id;
   txHeader.IdType = (frame->extended != 0U) ?
                     FDCAN_EXTENDED_ID : FDCAN_STANDARD_ID;
-  txHeader.TxFrameType = FDCAN_DATA_FRAME;
+  txHeader.TxFrameType = (frame->remote != 0U) ?
+                         FDCAN_REMOTE_FRAME : FDCAN_DATA_FRAME;
   txHeader.DataLength = frame->dlc; /* FDCAN_DLC_BYTES_x is the DLC code */
   txHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
   txHeader.BitRateSwitch = (frame->brs != 0U) ?
@@ -354,8 +355,8 @@ static HAL_StatusTypeDef Generator_CAN_Configure(
   if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan2,
                                    FDCAN_ACCEPT_IN_RX_FIFO0,
                                    FDCAN_ACCEPT_IN_RX_FIFO0,
-                                   FDCAN_REJECT_REMOTE,
-                                   FDCAN_REJECT_REMOTE) != HAL_OK)
+                                   FDCAN_FILTER_REMOTE,
+                                   FDCAN_FILTER_REMOTE) != HAL_OK)
   {
     Generator_CAN_SendText("CAN config failed: FDCAN2 filter\r\n");
     return HAL_ERROR;
@@ -477,11 +478,23 @@ static void Generator_CAN_ServiceRx(void)
 
     can_rx_count++;
 
-    /* A frame shorter than 4 bytes carries only the low counter bytes. */
-    received_length = (rxHeader.DataLength < 4U) ? rxHeader.DataLength : 4U;
-    counter = Traffic_CounterFromData(rxData,
-                                      received_length,
-                                      can_rx_expected_counter);
+    if (rxHeader.RxFrameType == FDCAN_REMOTE_FRAME)
+    {
+      counter = Traffic_CounterFromRemote(
+          config,
+          rxHeader.Identifier,
+          (rxHeader.IdType == FDCAN_EXTENDED_ID) ? 1U : 0U,
+          rxHeader.DataLength,
+          can_rx_expected_counter);
+    }
+    else
+    {
+      /* A frame shorter than 4 bytes carries only the low counter bytes. */
+      received_length = (rxHeader.DataLength < 4U) ? rxHeader.DataLength : 4U;
+      counter = Traffic_CounterFromData(rxData,
+                                        received_length,
+                                        can_rx_expected_counter);
+    }
 
     if (can_rx_have_counter == 0U)
     {
@@ -527,7 +540,8 @@ static void Generator_CAN_ServiceRx(void)
       bad = 1U;
     }
 
-    if ((rxHeader.RxFrameType != FDCAN_DATA_FRAME) ||
+    if ((rxHeader.RxFrameType != ((expected.remote != 0U) ?
+                                  FDCAN_REMOTE_FRAME : FDCAN_DATA_FRAME)) ||
         (rxHeader.FDFormat != ((expected.fd != 0U) ?
                                FDCAN_FD_CAN : FDCAN_CLASSIC_CAN)) ||
         (rxHeader.BitRateSwitch != ((expected.brs != 0U) ?
@@ -689,8 +703,8 @@ int main(void)
   if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan2,
                                    FDCAN_ACCEPT_IN_RX_FIFO0,
                                    FDCAN_ACCEPT_IN_RX_FIFO0,
-                                   FDCAN_REJECT_REMOTE,
-                                   FDCAN_REJECT_REMOTE) != HAL_OK)
+                                   FDCAN_FILTER_REMOTE,
+                                   FDCAN_FILTER_REMOTE) != HAL_OK)
   {
       Error_Handler();
   }

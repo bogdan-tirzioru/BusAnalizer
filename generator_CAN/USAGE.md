@@ -14,6 +14,7 @@ The firmware uses:
 - **FDCAN1** — traffic transmitter
 - **FDCAN2** — independent receiver / validator and ACK node
 - **USART1** — runtime command console at 115200 baud, 8N1
+- **USB** — the same console as a USB serial port
 - **80 MHz** FDCAN kernel clock
 
 FDCAN1 and FDCAN2 must be connected to the same CAN bus for the normal generator
@@ -118,6 +119,105 @@ Useful points:
 
 **Important:** `100%` is not a fixed 4300 frames/s. At 100% the rate limiter is
 bypassed and the firmware transmits as fast as the generator can sustain.
+
+## Scenario commands
+
+Besides the stress level, the generator can send exact patterns. The commands
+work on the USART1 console and on the USB port, and take effect at once.
+
+When to send:
+
+```text
+rate 100              100 frames/s, evenly spaced (1..20000)
+gap 20ms              wait 20 ms of idle bus after each frame
+gap 1ms 40ms          random idle time from 1 to 40 ms, same sequence every run
+burst 10 5ms          10 frames back to back, then 5 ms idle
+burst 10 1ms 20ms     the same with a random idle time
+count 1000            stop after 1000 frames (0 = no limit)
+stop                  pause
+start                 begin again at frame 0
+```
+
+What to send:
+
+```text
+id 123                one 11-bit ID
+id 100 1ff            IDs 0x100 to 0x1FF in turn
+id 18ff0000           above 7FF: 29-bit ID
+id ext 123            29-bit ID with a small value
+len 8                 payload bytes: 0-8 12 16 20 24 32 48 64
+len 8 32              the lengths from 8 to 32 in turn
+len all               every length the bus mode allows
+frame brs             CAN FD with bit rate switch (default on an FD bus)
+frame fd              CAN FD without bit rate switch
+frame classic         classic frames on an FD bus (at most 8 bytes)
+frame mix             classic, fd, brs in turn
+data count            counter pattern (default)
+data random           pseudo random, same values every run
+data 00               every byte 00, or any other hex byte
+defaults              everything as after reset
+```
+
+Rules:
+
+- Times need a unit: `us`, `ms` or `s`, up to `60s`. A gap starts when the last
+  frame has left the bus. It is never shorter than asked, and up to a few
+  tenths of a millisecond longer while the console prints.
+- `0..100`, `rate`, `gap` and `burst` resume a paused generator. After a
+  finished `count` run only `start` (or a `can` command) does.
+- Every `can classic ...` / `can fd ...` command puts the frame settings and
+  `count` back to their defaults, so older test scripts behave as before.
+- Changing what is sent restarts the frame counter and the statistics at 0.
+- With several lengths, types and IDs, the length changes fastest, then the
+  type, then the ID: every combination is sent before the pattern repeats.
+- Payload bytes 0..3 always hold the frame counter, as many of them as fit.
+
+`can status` adds a line with the current settings:
+
+```text
+TRAFFIC state=RUNNING pace=burst:1,gap:20000-20000us count=500 id=std:100-100 len=64-64 frame=brs data=count
+```
+
+After the last frame of a `count` run:
+
+```text
+GENDONE sent=500 rx=500 seqErr=0 idErr=0 dlcErr=0 hdrErr=0 payErr=0 fifoLost=0
+```
+
+`rx` and the error counters come from FDCAN2, which compares each frame with
+what the settings call for.
+
+Example, does the analyzer lose frames after 20 ms of silence?
+
+```text
+stop
+can fd 1m 5m
+gap 20ms
+count 500
+start
+```
+
+The BusAnalizerII rig runs whole lists of such scenarios: see `hil/README.md`
+there, profile `can_suite`.
+
+## USB control port
+
+The board's USB connector is a serial port as well (CDC ACM, Full Speed,
+product name `BusAnalizer CAN generator`). It takes the same commands as USART1
+and shows the same output. Any baud rate setting works.
+
+```bash
+minicom -D /dev/serial/by-id/usb-BusAnalizer_BusAnalizer_CAN_generator_*-if00
+```
+
+The same connector powers the board. USB 5 V and pin 1 of SV1 are one net, so
+do not feed 5 V from the UART adapter while USB is connected.
+
+## Bus-off
+
+After too many bus errors, for example when a cable is moved during traffic, a
+CAN controller switches itself off. The generator restarts it after 100 ms,
+prints `BUSOFF count=...` and continues with the next frame.
 
 ## Single analyzer channel wiring
 

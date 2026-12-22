@@ -2,6 +2,7 @@
 #define STRESS_CONTROL_H
 
 #include "stm32h7xx_hal.h"
+#include "traffic.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -9,25 +10,36 @@ extern "C" {
 #endif
 
 /*
- * Runtime traffic and CAN-mode control for the generator.
+ * Runtime console and traffic control for the generator.
  *
- * Stress command:
- *     <0..100><Enter>
- *     0 pauses traffic, 100 keeps the original maximum-throughput behaviour.
- *
- * CAN commands:
- *     can classic 500k
- *     can classic 1m
- *     can fd 500k 2m
- *     can fd 500k 5m
- *     can fd 1m 2m
- *     can fd 1m 5m
- *     can status
- *
- * '?' prints the command list.
+ * Commands arrive on USART1 and on the USB CDC port; replies go to both.
+ * '?' prints the command list, USAGE.md explains it. The frame plan and the
+ * pacing rules are in traffic.c.
  */
-uint32_t StressControl_GetLevelPercent(void);
-uint32_t StressControl_GetTargetFramesPerSecond(void);
+
+/* Call once, after USART1 is initialised and before the main loop. */
+void StressControl_Init(void);
+
+/* Handle received commands. Call often from the main loop, outside the
+ * building of a frame: a command may restart the frame counter. */
+void StressControl_Poll(void);
+
+/* Move received UART bytes into the command buffer. Safe to call while a
+ * command is being executed. */
+void StressControl_PumpUart(void);
+
+/* Configuration of the frames being sent now. */
+const TrafficConfig *StressControl_GetConfig(void);
+
+/* Call after the frame counter restarted at 0. */
+void StressControl_CounterRestarted(void);
+
+/* Call after a new bus mode was applied: back to the default frame plan. */
+void StressControl_BusConfigured(uint8_t can_fd);
+
+/* True once per run, when "count" frames were sent and the bus has been idle
+ * for a moment, so FDCAN2 has received the last one. */
+uint8_t StressControl_TakeDoneEvent(void);
 
 HAL_StatusTypeDef StressControl_FDCAN_Start(
         FDCAN_HandleTypeDef *hfdcan);

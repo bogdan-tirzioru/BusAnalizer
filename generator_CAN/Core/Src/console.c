@@ -1,9 +1,10 @@
 #include "console.h"
+#include "usb_console.h"
 
 #include <string.h>
 
-#define CONSOLE_TX_QUEUE_DEPTH  4U
-#define CONSOLE_TX_SLOT_SIZE    384U
+#define CONSOLE_TX_QUEUE_DEPTH  16U
+#define CONSOLE_TX_SLOT_SIZE    CONSOLE_MAX_MESSAGE
 
 typedef struct
 {
@@ -103,6 +104,9 @@ HAL_StatusTypeDef Console_UART_Transmit(
         tx_dropped_messages++;
         return HAL_ERROR;
     }
+
+    /* The USB CDC port shows everything the UART shows. */
+    UsbConsole_Write(data, size);
 
     if (console_uart == NULL)
     {

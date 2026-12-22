@@ -18,10 +18,12 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -31,10 +33,11 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define GENERATOR_CAN_BITRATE_500K  500000UL
 #define GENERATOR_CAN_BITRATE_1M   1000000UL
-#define GENERATOR_CAN_DBITRATE_2M  2000000UL
 #define GENERATOR_CAN_DBITRATE_5M  5000000UL
+/* A full TX FIFO at the slowest bit rate needs about 40 ms. */
+#define GENERATOR_CAN_DRAIN_MS     100U
+#define GENERATOR_CAN_BUSOFF_MS    100U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -55,26 +58,20 @@ static uint32_t can_tx_count = 0;
 static uint32_t can_rx_count = 0;
 static uint32_t can_tx_error = 0;
 
-static uint32_t last_tx_tick = 0;
 static uint32_t last_report_tick = 0;
 
 static FDCAN_TxHeaderTypeDef txHeader = {0};
 static uint8_t generator_can_fd = 1U;
 static uint32_t generator_nominal_bitrate = GENERATOR_CAN_BITRATE_1M;
 static uint32_t generator_data_bitrate = GENERATOR_CAN_DBITRATE_5M;
-static uint32_t generator_payload_length = 64U;
 
 /*
  * Independent validation of the traffic seen by generator FDCAN2.
  *
- * FDCAN1 always transmits standard ID 0x100 with a monotonically increasing
- * little-endian counter in data[0..3].  The rest of the active payload uses
- * the deterministic pattern (counter + byte index) & 0xFF.
- *
- * Runtime configuration can switch both generator controllers between:
- *   Classic CAN : 500 kbit/s or 1 Mbit/s, 8-byte payload
- *   CAN FD+BRS  : 500 kbit/s or 1 Mbit/s nominal,
- *                 2 Mbit/s or 5 Mbit/s data, 64-byte payload
+ * FDCAN1 sends the frame plan of traffic.c: a monotonically increasing
+ * little-endian counter in data[0..3] and a payload, ID, length and frame type
+ * that follow from the counter.  FDCAN2 rebuilds the expected frame from the
+ * received counter and compares all of it.
  *
  * No printf is performed in the RX hot path.  Only counters and the most
  * recent mismatch are retained and printed in the once-per-second report.
@@ -98,6 +95,9 @@ static uint32_t can_rx_last_bad_expected = 0U;
 static uint32_t can_rx_last_bad_counter = 0U;
 static uint32_t can_rx_last_bad_id = 0U;
 static uint32_t can_rx_last_bad_dlc = 0U;
+static uint32_t can_busoff_count = 0U;
+static uint32_t can_busoff_tick = 0U;
+static uint8_t can_busoff_active = 0U;
 static uint8_t can_rx_last_bad_data[64] = {0U};
 /* USER CODE END PV */
 
@@ -111,8 +111,8 @@ static void MX_FDCAN1_Init(void);
 static void MX_FDCAN2_Init(void);
 static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
-static void Generator_CAN_ConfigureTxHeader(void);
-static void Generator_CAN_ResetStatistics(void);
+void Generator_CAN_ResetStatistics(void);
+static void Generator_CAN_ServiceRx(void);
 static HAL_StatusTypeDef Generator_CAN_ConfigureHandle(
     FDCAN_HandleTypeDef *hfdcan,
     uint8_t can_fd,
@@ -142,23 +142,25 @@ static void Generator_CAN_SendText(const char *text)
                               0U);
 }
 
-static void Generator_CAN_ConfigureTxHeader(void)
+/* Header of one frame of the plan. Classic, FD and FD+BRS frames may follow
+ * each other on a CAN FD bus. */
+static void Generator_CAN_SetTxHeader(const TrafficFrame *frame)
 {
-  txHeader.Identifier = 0x100U;
-  txHeader.IdType = FDCAN_STANDARD_ID;
+  txHeader.Identifier = frame->id;
+  txHeader.IdType = (frame->extended != 0U) ?
+                    FDCAN_EXTENDED_ID : FDCAN_STANDARD_ID;
   txHeader.TxFrameType = FDCAN_DATA_FRAME;
-  txHeader.DataLength = (generator_can_fd != 0U) ?
-                        FDCAN_DLC_BYTES_64 : FDCAN_DLC_BYTES_8;
+  txHeader.DataLength = frame->dlc; /* FDCAN_DLC_BYTES_x is the DLC code */
   txHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-  txHeader.BitRateSwitch = (generator_can_fd != 0U) ?
+  txHeader.BitRateSwitch = (frame->brs != 0U) ?
                            FDCAN_BRS_ON : FDCAN_BRS_OFF;
-  txHeader.FDFormat = (generator_can_fd != 0U) ?
+  txHeader.FDFormat = (frame->fd != 0U) ?
                       FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
   txHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
   txHeader.MessageMarker = 0U;
 }
 
-static void Generator_CAN_ResetStatistics(void)
+void Generator_CAN_ResetStatistics(void)
 {
   uint32_t i;
 
@@ -191,8 +193,8 @@ static void Generator_CAN_ResetStatistics(void)
     can_rx_last_bad_data[i] = 0U;
   }
 
-  last_tx_tick = HAL_GetTick();
   last_report_tick = HAL_GetTick();
+  StressControl_CounterRestarted();
 }
 
 static HAL_StatusTypeDef Generator_CAN_ConfigureHandle(
@@ -207,36 +209,38 @@ static HAL_StatusTypeDef Generator_CAN_ConfigureHandle(
   uint32_t data_seg1 = 12U;
   uint32_t data_seg2 = 3U;
 
-  if (nominal_bitrate == GENERATOR_CAN_BITRATE_500K)
+  /* 80 MHz / (prescaler * (1 + 13 + 2)), sample point 87.5%. */
+  switch (nominal_bitrate)
   {
-    nominal_prescaler = 10U;
-  }
-  else if (nominal_bitrate == GENERATOR_CAN_BITRATE_1M)
-  {
-    nominal_prescaler = 5U;
-  }
-  else
-  {
+  case 125000UL:
+  case 250000UL:
+  case 500000UL:
+  case 1000000UL:
+    nominal_prescaler = 5000000UL / nominal_bitrate;
+    break;
+  default:
     return HAL_ERROR;
   }
 
   if (can_fd != 0U)
   {
-    if (data_bitrate == GENERATOR_CAN_DBITRATE_2M)
-    {
-      /* 80 MHz / (2 * (1 + 15 + 4)) = 2 Mbit/s, SP=80%. */
-      data_prescaler = 2U;
-      data_sjw = 4U;
-      data_seg1 = 15U;
-      data_seg2 = 4U;
-    }
-    else if (data_bitrate == GENERATOR_CAN_DBITRATE_5M)
+    if (data_bitrate == GENERATOR_CAN_DBITRATE_5M)
     {
       /* 80 MHz / (1 * (1 + 12 + 3)) = 5 Mbit/s, SP=81.25%. */
       data_prescaler = 1U;
       data_sjw = 3U;
       data_seg1 = 12U;
       data_seg2 = 3U;
+    }
+    else if ((data_bitrate == 1000000UL) ||
+             (data_bitrate == 2000000UL) ||
+             (data_bitrate == 4000000UL))
+    {
+      /* 80 MHz / (prescaler * (1 + 15 + 4)), SP=80%. */
+      data_prescaler = 4000000UL / data_bitrate;
+      data_sjw = 4U;
+      data_seg1 = 15U;
+      data_seg2 = 4U;
     }
     else
     {
@@ -268,11 +272,12 @@ void Generator_CAN_PrintStatus(void)
     length = snprintf(
         msg,
         sizeof(msg),
-        "CAN STATUS mode=FD+BRS nominal=%lu data=%lu payload=64 "
+        "CAN STATUS mode=FD+BRS nominal=%lu data=%lu payload=%lu "
         "N[brp=%lu sjw=%lu seg1=%lu seg2=%lu] "
         "D[brp=%lu sjw=%lu seg1=%lu seg2=%lu]\r\n",
         (unsigned long)generator_nominal_bitrate,
         (unsigned long)generator_data_bitrate,
+        (unsigned long)Traffic_MaxLength(StressControl_GetConfig()),
         (unsigned long)hfdcan1.Init.NominalPrescaler,
         (unsigned long)hfdcan1.Init.NominalSyncJumpWidth,
         (unsigned long)hfdcan1.Init.NominalTimeSeg1,
@@ -287,9 +292,10 @@ void Generator_CAN_PrintStatus(void)
     length = snprintf(
         msg,
         sizeof(msg),
-        "CAN STATUS mode=CLASSIC nominal=%lu payload=8 "
+        "CAN STATUS mode=CLASSIC nominal=%lu payload=%lu "
         "N[brp=%lu sjw=%lu seg1=%lu seg2=%lu]\r\n",
         (unsigned long)generator_nominal_bitrate,
+        (unsigned long)Traffic_MaxLength(StressControl_GetConfig()),
         (unsigned long)hfdcan1.Init.NominalPrescaler,
         (unsigned long)hfdcan1.Init.NominalSyncJumpWidth,
         (unsigned long)hfdcan1.Init.NominalTimeSeg1,
@@ -305,25 +311,12 @@ void Generator_CAN_PrintStatus(void)
   }
 }
 
-HAL_StatusTypeDef Generator_CAN_ApplyConfig(
+static HAL_StatusTypeDef Generator_CAN_Configure(
     uint8_t can_fd,
     uint32_t nominal_bitrate,
     uint32_t data_bitrate)
 {
   HAL_StatusTypeDef status;
-
-  if ((nominal_bitrate != GENERATOR_CAN_BITRATE_500K) &&
-      (nominal_bitrate != GENERATOR_CAN_BITRATE_1M))
-  {
-    return HAL_ERROR;
-  }
-
-  if ((can_fd != 0U) &&
-      (data_bitrate != GENERATOR_CAN_DBITRATE_2M) &&
-      (data_bitrate != GENERATOR_CAN_DBITRATE_5M))
-  {
-    return HAL_ERROR;
-  }
 
   /* Stop the transmitter first so CAN2 is still available to ACK it. */
   if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK)
@@ -382,16 +375,252 @@ HAL_StatusTypeDef Generator_CAN_ApplyConfig(
     return HAL_ERROR;
   }
 
+  can_busoff_active = 0U;
+  return HAL_OK;
+}
+
+/* New bus mode. The frame plan goes back to its defaults: ID 0x100, longest
+ * frame of the mode, no frame limit. */
+HAL_StatusTypeDef Generator_CAN_ApplyConfig(
+    uint8_t can_fd,
+    uint32_t nominal_bitrate,
+    uint32_t data_bitrate)
+{
+  HAL_StatusTypeDef status = Generator_CAN_Configure(can_fd,
+                                                     nominal_bitrate,
+                                                     data_bitrate);
+  if (status != HAL_OK)
+  {
+    return status;
+  }
+
   generator_can_fd = (can_fd != 0U) ? 1U : 0U;
   generator_nominal_bitrate = nominal_bitrate;
   generator_data_bitrate = (can_fd != 0U) ? data_bitrate : 0U;
-  generator_payload_length = (can_fd != 0U) ? 64U : 8U;
 
-  Generator_CAN_ConfigureTxHeader();
+  StressControl_BusConfigured(generator_can_fd);
   Generator_CAN_ResetStatistics();
   Generator_CAN_PrintStatus();
 
   return HAL_OK;
+}
+/* Same bus mode again: drops the TX queue. */
+HAL_StatusTypeDef Generator_CAN_Reinit(void)
+{
+  return Generator_CAN_Configure(generator_can_fd,
+                                 generator_nominal_bitrate,
+                                 generator_data_bitrate);
+}
+
+/* Wait until all queued frames were sent and received by FDCAN2. */
+HAL_StatusTypeDef Generator_CAN_Drain(void)
+{
+  uint32_t start = HAL_GetTick();
+
+  while (hfdcan1.Instance->TXBRP != 0U)
+  {
+    Generator_CAN_ServiceRx();
+    StressControl_PumpUart();
+
+    if ((HAL_GetTick() - start) > GENERATOR_CAN_DRAIN_MS)
+    {
+      return HAL_TIMEOUT;
+    }
+  }
+
+  /* FDCAN2 stores the last frame within microseconds. */
+  HAL_Delay(1U);
+  Generator_CAN_ServiceRx();
+  StressControl_PumpUart();
+  return HAL_OK;
+}
+
+/* Receive and validate everything in the FDCAN2 FIFO. */
+static void Generator_CAN_ServiceRx(void)
+{
+  const TrafficConfig *config = StressControl_GetConfig();
+
+  /*
+   * Observe FIFO pressure before draining it.  This allows a sequence gap
+   * at CAN2 to be distinguished from a generator-side FIFO overflow.
+   */
+  uint32_t rx_fill = HAL_FDCAN_GetRxFifoFillLevel(&hfdcan2, FDCAN_RX_FIFO0);
+
+  if (rx_fill > can_rx_max_fifo_fill)
+  {
+    can_rx_max_fifo_fill = rx_fill;
+  }
+
+  if (__HAL_FDCAN_GET_FLAG(&hfdcan2, FDCAN_FLAG_RX_FIFO0_MESSAGE_LOST))
+  {
+    can_rx_fifo_lost_events++;
+    __HAL_FDCAN_CLEAR_FLAG(&hfdcan2, FDCAN_FLAG_RX_FIFO0_MESSAGE_LOST);
+  }
+
+  while (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan2, FDCAN_RX_FIFO0) > 0)
+  {
+    FDCAN_RxHeaderTypeDef rxHeader;
+    TrafficFrame expected;
+    uint8_t rxData[64] = {0U};
+    uint32_t expected_counter;
+    uint32_t counter;
+    uint32_t received_length;
+    uint8_t bad = 0U;
+
+    if (HAL_FDCAN_GetRxMessage(&hfdcan2,
+                               FDCAN_RX_FIFO0,
+                               &rxHeader,
+                               rxData) != HAL_OK)
+    {
+      break;
+    }
+
+    can_rx_count++;
+
+    /* A frame shorter than 4 bytes carries only the low counter bytes. */
+    received_length = (rxHeader.DataLength < 4U) ? rxHeader.DataLength : 4U;
+    counter = Traffic_CounterFromData(rxData,
+                                      received_length,
+                                      can_rx_expected_counter);
+
+    if (can_rx_have_counter == 0U)
+    {
+      can_rx_have_counter = 1U;
+      can_rx_first_counter = counter;
+      can_rx_expected_counter = counter;
+    }
+
+    expected_counter = can_rx_expected_counter;
+
+    if (counter != expected_counter)
+    {
+      can_rx_sequence_errors++;
+      bad = 1U;
+
+      if (counter > expected_counter)
+      {
+        can_rx_forward_gap_frames += counter - expected_counter;
+      }
+      else
+      {
+        can_rx_backward_events++;
+      }
+    }
+
+    /* Resynchronise so one event produces one sequence error. */
+    can_rx_expected_counter = counter + 1U;
+    can_rx_last_counter = counter;
+
+    Traffic_BuildFrame(config, counter, &expected);
+
+    if ((rxHeader.Identifier != expected.id) ||
+        (rxHeader.IdType != ((expected.extended != 0U) ?
+                             FDCAN_EXTENDED_ID : FDCAN_STANDARD_ID)))
+    {
+      can_rx_id_errors++;
+      bad = 1U;
+    }
+
+    if (rxHeader.DataLength != expected.dlc)
+    {
+      can_rx_dlc_errors++;
+      bad = 1U;
+    }
+
+    if ((rxHeader.RxFrameType != FDCAN_DATA_FRAME) ||
+        (rxHeader.FDFormat != ((expected.fd != 0U) ?
+                               FDCAN_FD_CAN : FDCAN_CLASSIC_CAN)) ||
+        (rxHeader.BitRateSwitch != ((expected.brs != 0U) ?
+                                    FDCAN_BRS_ON : FDCAN_BRS_OFF)))
+    {
+      can_rx_header_errors++;
+      bad = 1U;
+    }
+
+    if (memcmp(rxData, expected.data, expected.length) != 0)
+    {
+      can_rx_payload_errors++;
+      bad = 1U;
+    }
+
+    if (bad != 0U)
+    {
+      can_rx_last_bad_expected = expected_counter;
+      can_rx_last_bad_counter = counter;
+      can_rx_last_bad_id = rxHeader.Identifier;
+      can_rx_last_bad_dlc = rxHeader.DataLength;
+      memcpy(can_rx_last_bad_data, rxData, sizeof(can_rx_last_bad_data));
+    }
+  }
+}
+
+/*
+ * After too many errors (cables moved, short circuit) a CAN controller goes
+ * bus-off and sets CCCR.INIT. Without help it stays silent until reset. Clear
+ * INIT after a pause; the controller then waits for a quiet bus and continues
+ * with the queued frames, so the sequence has no gap.
+ */
+static void Generator_CAN_RecoverBusOff(void)
+{
+  uint8_t off1 = ((hfdcan1.Instance->CCCR & FDCAN_CCCR_INIT) != 0U) ? 1U : 0U;
+  uint8_t off2 = ((hfdcan2.Instance->CCCR & FDCAN_CCCR_INIT) != 0U) ? 1U : 0U;
+  char msg[96];
+
+  if ((off1 == 0U) && (off2 == 0U))
+  {
+    can_busoff_active = 0U;
+    return;
+  }
+
+  if (can_busoff_active == 0U)
+  {
+    can_busoff_active = 1U;
+    can_busoff_tick = HAL_GetTick();
+    can_busoff_count++;
+    return;
+  }
+
+  if ((HAL_GetTick() - can_busoff_tick) < GENERATOR_CAN_BUSOFF_MS)
+  {
+    return;
+  }
+
+  can_busoff_active = 0U;
+  CLEAR_BIT(hfdcan2.Instance->CCCR, FDCAN_CCCR_INIT);
+  CLEAR_BIT(hfdcan1.Instance->CCCR, FDCAN_CCCR_INIT);
+
+  (void)snprintf(msg, sizeof(msg),
+                 "BUSOFF count=%lu FDCAN1=%u FDCAN2=%u, restarting\r\n",
+                 (unsigned long)can_busoff_count,
+                 (unsigned)off1,
+                 (unsigned)off2);
+  Generator_CAN_SendText(msg);
+}
+
+/* One line when a "count <n>" run has finished. Test scripts wait for it. */
+static void Generator_CAN_ReportDone(void)
+{
+  char msg[160];
+
+  if (StressControl_TakeDoneEvent() == 0U)
+  {
+    return;
+  }
+
+  Generator_CAN_ServiceRx();
+
+  (void)snprintf(msg, sizeof(msg),
+                 "GENDONE sent=%lu rx=%lu seqErr=%lu idErr=%lu dlcErr=%lu "
+                 "hdrErr=%lu payErr=%lu fifoLost=%lu\r\n",
+                 (unsigned long)can_tx_count,
+                 (unsigned long)can_rx_count,
+                 (unsigned long)can_rx_sequence_errors,
+                 (unsigned long)can_rx_id_errors,
+                 (unsigned long)can_rx_dlc_errors,
+                 (unsigned long)can_rx_header_errors,
+                 (unsigned long)can_rx_payload_errors,
+                 (unsigned long)can_rx_fifo_lost_events);
+  Generator_CAN_SendText(msg);
 }
 /* USER CODE END 0 */
 
@@ -434,6 +663,7 @@ int main(void)
   MX_FDCAN1_Init();
   MX_FDCAN2_Init();
   MX_USART1_UART_Init();
+  MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
   const char msg[] =
       "\r\n"
@@ -453,7 +683,7 @@ int main(void)
                     sizeof(msg) - 1,
                     HAL_MAX_DELAY);
 
-  Generator_CAN_ConfigureTxHeader();
+  StressControl_Init();
 
   /* CAN2 accepts all non-matching standard/extended frames into FIFO0 */
   if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan2,
@@ -480,6 +710,7 @@ int main(void)
       Error_Handler();
   }
 
+  Generator_CAN_ResetStatistics();
   Generator_CAN_PrintStatus();
 
   /* USER CODE END 2 */
@@ -492,25 +723,18 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
-      uint32_t now = HAL_GetTick();
-
-      while (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) > 0)
+      /* A command may change the plan and restart the counter, so commands
+       * are handled only here, before a frame is built. */
+      while (StressControl_Poll(), HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) > 0)
       {
-          uint8_t txData[64];
+          TrafficFrame frame;
 
-          txData[0] = (uint8_t)(can_tx_count);
-          txData[1] = (uint8_t)(can_tx_count >> 8);
-          txData[2] = (uint8_t)(can_tx_count >> 16);
-          txData[3] = (uint8_t)(can_tx_count >> 24);
-
-          for (uint32_t i = 4U; i < 64U; i++)
-          {
-              txData[i] = (uint8_t)(can_tx_count + i);
-          }
+          Traffic_BuildFrame(StressControl_GetConfig(), can_tx_count, &frame);
+          Generator_CAN_SetTxHeader(&frame);
 
           if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1,
                                             &txHeader,
-                                            txData) == HAL_OK)
+                                            frame.data) == HAL_OK)
           {
               can_tx_count++;
           }
@@ -521,133 +745,13 @@ int main(void)
           }
       }
 
-      /*
-       * Observe FIFO pressure before draining it.  This allows a sequence gap
-       * at CAN2 to be distinguished from a generator-side FIFO overflow.
-       */
-      uint32_t rx_fill =
-          HAL_FDCAN_GetRxFifoFillLevel(&hfdcan2, FDCAN_RX_FIFO0);
-
-      if (rx_fill > can_rx_max_fifo_fill)
-      {
-          can_rx_max_fifo_fill = rx_fill;
-      }
-
-      if (__HAL_FDCAN_GET_FLAG(&hfdcan2,
-                               FDCAN_FLAG_RX_FIFO0_MESSAGE_LOST))
-      {
-          can_rx_fifo_lost_events++;
-          __HAL_FDCAN_CLEAR_FLAG(&hfdcan2,
-                                 FDCAN_FLAG_RX_FIFO0_MESSAGE_LOST);
-      }
-
-      /* Drain and validate everything received by CAN2. */
-      while (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan2,
-                                          FDCAN_RX_FIFO0) > 0)
-      {
-          FDCAN_RxHeaderTypeDef rxHeader;
-          uint8_t rxData[64] = {0U};
-
-          if (HAL_FDCAN_GetRxMessage(&hfdcan2,
-                                     FDCAN_RX_FIFO0,
-                                     &rxHeader,
-                                     rxData) == HAL_OK)
-          {
-              uint32_t counter =
-                    ((uint32_t)rxData[0])
-                  | ((uint32_t)rxData[1] << 8)
-                  | ((uint32_t)rxData[2] << 16)
-                  | ((uint32_t)rxData[3] << 24);
-
-              uint32_t expected_before = counter;
-              uint8_t bad = 0U;
-              uint32_t expected_dlc = (generator_can_fd != 0U) ?
-                                      FDCAN_DLC_BYTES_64 : FDCAN_DLC_BYTES_8;
-              uint32_t expected_format = (generator_can_fd != 0U) ?
-                                         FDCAN_FD_CAN : FDCAN_CLASSIC_CAN;
-              uint32_t expected_brs = (generator_can_fd != 0U) ?
-                                      FDCAN_BRS_ON : FDCAN_BRS_OFF;
-
-              can_rx_count++;
-
-              if (can_rx_have_counter == 0U)
-              {
-                  can_rx_have_counter = 1U;
-                  can_rx_first_counter = counter;
-                  can_rx_expected_counter = counter;
-              }
-
-              expected_before = can_rx_expected_counter;
-
-              if (counter != expected_before)
-              {
-                  can_rx_sequence_errors++;
-                  bad = 1U;
-
-                  if (counter > expected_before)
-                  {
-                      can_rx_forward_gap_frames +=
-                          counter - expected_before;
-                  }
-                  else
-                  {
-                      can_rx_backward_events++;
-                  }
-
-                  /* Resynchronise so one event produces one sequence error. */
-                  can_rx_expected_counter = counter;
-              }
-
-              can_rx_expected_counter++;
-              can_rx_last_counter = counter;
-
-              if ((rxHeader.Identifier != 0x100U) ||
-                  (rxHeader.IdType != FDCAN_STANDARD_ID))
-              {
-                  can_rx_id_errors++;
-                  bad = 1U;
-              }
-
-              if (rxHeader.DataLength != expected_dlc)
-              {
-                  can_rx_dlc_errors++;
-                  bad = 1U;
-              }
-
-              if ((rxHeader.RxFrameType != FDCAN_DATA_FRAME) ||
-                  (rxHeader.FDFormat != expected_format) ||
-                  (rxHeader.BitRateSwitch != expected_brs))
-              {
-                  can_rx_header_errors++;
-                  bad = 1U;
-              }
-
-              for (uint32_t i = 4U; i < generator_payload_length; i++)
-              {
-                  if (rxData[i] != (uint8_t)(counter + i))
-                  {
-                      can_rx_payload_errors++;
-                      bad = 1U;
-                      break;
-                  }
-              }
-
-              if (bad != 0U)
-              {
-                  can_rx_last_bad_expected = expected_before;
-                  can_rx_last_bad_counter = counter;
-                  can_rx_last_bad_id = rxHeader.Identifier;
-                  can_rx_last_bad_dlc = rxHeader.DataLength;
-
-                  for (uint32_t i = 0U; i < 64U; i++)
-                  {
-                      can_rx_last_bad_data[i] = rxData[i];
-                  }
-              }
-          }
-      }
+      Generator_CAN_ServiceRx();
+      Generator_CAN_RecoverBusOff();
+      Generator_CAN_ReportDone();
 
       /* Print status once per second. */
+      uint32_t now = HAL_GetTick();
+
       if ((now - last_report_tick) >= 1000)
       {
           last_report_tick = now;
@@ -991,6 +1095,12 @@ static void MX_USART1_UART_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN USART1_Init 2 */
+  /* 16-byte FIFO: the main loop may take longer than one byte time (87 us)
+   * while it fills the CAN TX FIFO. */
+  if (HAL_UARTEx_EnableFifoMode(&huart1) != HAL_OK)
+  {
+    Error_Handler();
+  }
 
   /* USER CODE END USART1_Init 2 */
 

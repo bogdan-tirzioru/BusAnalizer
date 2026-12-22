@@ -8,6 +8,9 @@
 extern "C" {
 #endif
 
+/* Longest message of one Console_UART_Transmit() call. */
+#define CONSOLE_MAX_MESSAGE 384U
+
 /*
  * Drop-in non-blocking replacement for HAL_UART_Transmit().
  *

@@ -6,7 +6,7 @@ The generator uses:
 
 - **FDCAN1** as the traffic transmitter.
 - **FDCAN2** as an independent receiver / validator and ACK node.
-- **USART1** as the runtime command console.
+- **USART1** and **USB** (CDC serial port) as the runtime command console.
 - An **80 MHz FDCAN kernel clock**.
 
 The CAN configuration can be changed at runtime from the UART console. Rebuilding or reflashing the generator is not required when switching between the supported bitrates and CAN modes.
@@ -77,6 +77,8 @@ can classic 500k
 can classic 1m
 ```
 
+`125k` and `250k` work as well.
+
 ### CAN FD + BRS
 
 ```text
@@ -85,6 +87,8 @@ can fd 500k 5m
 can fd 1m 2m
 can fd 1m 5m
 ```
+
+The nominal bitrate can also be `125k` or `250k`, the data bitrate `1m` or `4m`.
 
 The first bitrate is the **nominal/arbitration bitrate**. The second bitrate is the **CAN FD data bitrate**.
 
@@ -150,19 +154,23 @@ All profiles use the 80 MHz FDCAN kernel clock.
 | FD+BRS | 500 kbit/s | BRP=10, SJW=2, SEG1=13, SEG2=2 | 5 Mbit/s | BRP=1, SJW=3, SEG1=12, SEG2=3 |
 | FD+BRS | 1 Mbit/s | BRP=5, SJW=2, SEG1=13, SEG2=2 | 2 Mbit/s | BRP=2, SJW=4, SEG1=15, SEG2=4 |
 | FD+BRS | 1 Mbit/s | BRP=5, SJW=2, SEG1=13, SEG2=2 | 5 Mbit/s | BRP=1, SJW=3, SEG1=12, SEG2=3 |
+| Classic | 125 / 250 kbit/s | BRP=40 / 20, SJW=2, SEG1=13, SEG2=2 | - | - |
+| FD+BRS | 125 / 250 kbit/s | BRP=40 / 20, SJW=2, SEG1=13, SEG2=2 | 1 / 2 / 4 / 5 Mbit/s | as for 1 Mbit/s nominal |
+| FD+BRS | any above | as above | 1 Mbit/s | BRP=4, SJW=4, SEG1=15, SEG2=4, no TDC |
+| FD+BRS | any above | as above | 4 Mbit/s | BRP=1, SJW=4, SEG1=15, SEG2=4 |
 
-Nominal sample point is 87.5% for the provided 500 kbit/s and 1 Mbit/s profiles.
+Nominal sample point is 87.5% for all profiles.
 
 Data sample points are:
 
 ```text
-2 Mbit/s : 80%
-5 Mbit/s : 81.25%
+1, 2 and 4 Mbit/s : 80%
+5 Mbit/s          : 81.25%
 ```
 
 ## Transmit Delay Compensation
 
-FDCAN1 Transmit Delay Compensation (TDC) is enabled automatically when transmitting CAN FD+BRS frames.
+FDCAN1 Transmit Delay Compensation (TDC) is enabled automatically when transmitting CAN FD+BRS frames at 2 Mbit/s and above.
 
 The firmware calculates:
 
@@ -174,6 +182,7 @@ Therefore:
 
 ```text
 2 Mbit/s : 2 * 15 = 30
+4 Mbit/s : 1 * 15 = 15
 5 Mbit/s : 1 * 12 = 12
 ```
 
@@ -181,7 +190,8 @@ TDC is not enabled for Classic CAN.
 
 ## Generated CAN traffic
 
-The generator continuously transmits standard ID:
+By default the generator continuously transmits standard ID (the scenario
+commands in [`USAGE.md`](USAGE.md#scenario-commands) change this):
 
 ```text
 0x100
@@ -237,6 +247,21 @@ To resume maximum traffic after pausing:
 
 ```text
 100
+```
+
+## Scenario commands
+
+`rate`, `gap`, `burst`, `count`, `id`, `len`, `frame`, `data`, `start`, `stop`
+and `defaults` set exact timing and frame contents. See
+[`USAGE.md`](USAGE.md#scenario-commands).
+
+The rules for frames and timing are in `Core/Src/traffic.c`, which has no HAL
+calls and is tested on a PC:
+
+```bash
+cd tests
+gcc -Wall -Wextra -Werror -I../Core/Inc -o /tmp/test_traffic \
+    test_traffic.c ../Core/Src/traffic.c && /tmp/test_traffic
 ```
 
 ## Runtime mode switching
@@ -436,7 +461,7 @@ Check that the Linux RX error/drop counters are also zero.
 
 ## Known-good hardware validation
 
-The runtime generator configuration has been tested successfully on hardware in all six supported configurations:
+The runtime generator configuration has been tested successfully on hardware in these six configurations. The other bit rates, the scenario commands and the USB port were added on 2026-12-22 and still need a hardware run:
 
 ```text
 Classic 500 kbit/s

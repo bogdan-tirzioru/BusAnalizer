@@ -23,6 +23,11 @@ extern void Generator_CAN_PrintStatus(void);
 
 #define STRESS_CONTROL_COMMAND_SIZE     48U
 #define STRESS_CONTROL_UART_RING_SIZE   512U   /* power of two */
+/* disturb: pulse position (bits after the start of the frame) and length */
+#define STRESS_CONTROL_DISTURB_STD_BIT    18U
+#define STRESS_CONTROL_DISTURB_EXT_BIT    38U
+#define STRESS_CONTROL_DISTURB_BITS       8U
+#define STRESS_CONTROL_DISTURB_WAIT_BITS  100U
 #define STRESS_CONTROL_DONE_SETTLE_NS   1000000ULL
 
 typedef struct
@@ -38,6 +43,7 @@ static TrafficPacer traffic_pacer;
 static uint32_t traffic_sent = 0U;          /* frames queued in this run */
 static uint8_t traffic_done_reported = 1U;
 static uint64_t traffic_done_ns = 0U;
+static uint32_t traffic_disturbed = 0U;   /* frames destroyed on purpose */
 
 static CommandLine uart_line;
 static CommandLine usb_line;
@@ -137,7 +143,10 @@ static void StressControl_PrintHelp(void)
         " What to send\r\n"
         "  id [ext] <hex> [<last>]    one ID or a range\r\n"
         "  len <bytes> [<last>]       or len all\r\n"
+        "  id mix <hex> [<last hex> [<29-bit hex>]]  11 and 29-bit in turn\r\n"
         "  frame classic|remote|mix  (FD bus: also fd|brs)\r\n"
+        "  esi off|on|mix             FD frames marked error passive\r\n"
+        "  disturb <n> [<total>]|off  destroy every n-th frame once\r\n"
         "  data count|random|<hex byte>\r\n"
         " defaults                    settings after reset\r\n"
         "Times: 500us 20ms 1s\r\n");
@@ -518,6 +527,11 @@ void StressControl_Init(void)
     StressControl_PrintStress();
 }
 
+uint32_t StressControl_GetDisturbed(void)
+{
+    return traffic_disturbed;
+}
+
 const TrafficConfig *StressControl_GetConfig(void)
 {
     return &traffic_config;
@@ -526,6 +540,7 @@ const TrafficConfig *StressControl_GetConfig(void)
 void StressControl_CounterRestarted(void)
 {
     traffic_sent = 0U;
+    traffic_disturbed = 0U;
     traffic_done_reported = 0U;
     if (traffic_state == TRAFFIC_DONE)
     {
@@ -619,6 +634,13 @@ uint32_t StressControl_FDCAN_GetTxFifoFreeLevel(
                                    StressControl_NowNs(),
                                    StressControl_TxIdle());
 
+    /* A frame to be disturbed must start alone, see SendDisturbed. */
+    if ((Traffic_IsDisturbed(&traffic_config, traffic_sent) != 0U) &&
+        (StressControl_TxIdle() == 0U))
+    {
+        return 0U;
+    }
+
     if ((traffic_config.count != 0U) &&
         (allowed > (traffic_config.count - traffic_sent)))
     {
@@ -628,6 +650,78 @@ uint32_t StressControl_FDCAN_GetTxFifoFreeLevel(
     return (allowed < free_level) ? allowed : free_level;
 }
 
+/*
+ * Send one frame and destroy its first attempt: FDCAN2_TX (PB13) becomes a
+ * plain output and holds the bus dominant for longer than bit stuffing
+ * allows. Every node sees an error, FDCAN1 repeats the frame by itself.
+ *
+ * The pulse starts after the ID, where FDCAN1 takes it for a bit error and not
+ * for a lost arbitration, and well before the end of the shortest frame, where
+ * some receivers would already have accepted it. The bus must be idle before
+ * the call: the start of the frame is timed on FDCAN1_RX (PA11). Interrupts
+ * are off for one frame header, 0.4 ms at 125 kbit/s and 50 us at 1 Mbit/s.
+ */
+static HAL_StatusTypeDef StressControl_SendDisturbed(
+        const FDCAN_TxHeaderTypeDef *pTxHeader,
+        const uint8_t *pTxData)
+{
+    const uint32_t tx_mode_mask = 3UL << (13U * 2U);
+    const uint32_t tx_mode_af = 2UL << (13U * 2U);
+    const uint32_t tx_mode_output = 1UL << (13U * 2U);
+    uint32_t bit = (SystemCoreClock / 80000000U) *
+                   hfdcan1.Init.NominalPrescaler *
+                   (1U + hfdcan1.Init.NominalTimeSeg1 +
+                    hfdcan1.Init.NominalTimeSeg2);
+    uint32_t offset = ((pTxHeader->IdType == FDCAN_EXTENDED_ID) ?
+                       STRESS_CONTROL_DISTURB_EXT_BIT :
+                       STRESS_CONTROL_DISTURB_STD_BIT) * bit;
+    uint32_t primask = __get_PRIMASK();
+    uint32_t start;
+    HAL_StatusTypeDef status;
+
+    GPIOB->BSRR = 1UL << (13U + 16U);      /* output level low = dominant */
+    (void)hfdcan1.Instance->ECR;           /* reading clears the error log */
+
+    __disable_irq();
+    status = HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, pTxHeader, pTxData);
+
+    if (status == HAL_OK)
+    {
+        start = DWT->CYCCNT;
+        while (((GPIOA->IDR & (1UL << 11U)) != 0U) &&
+               ((DWT->CYCCNT - start) < (STRESS_CONTROL_DISTURB_WAIT_BITS * bit)))
+        {
+        }
+
+        if ((GPIOA->IDR & (1UL << 11U)) == 0U)
+        {
+            start = DWT->CYCCNT;
+            while ((DWT->CYCCNT - start) < offset)
+            {
+            }
+
+            start = DWT->CYCCNT;
+            GPIOB->MODER = (GPIOB->MODER & ~tx_mode_mask) | tx_mode_output;
+            while ((DWT->CYCCNT - start) < (STRESS_CONTROL_DISTURB_BITS * bit))
+            {
+            }
+            GPIOB->MODER = (GPIOB->MODER & ~tx_mode_mask) | tx_mode_af;
+
+            /* Count only what FDCAN1 really saw as an error. */
+            if ((hfdcan1.Instance->ECR & FDCAN_ECR_CEL) != 0U)
+            {
+                traffic_disturbed++;
+            }
+        }
+    }
+
+    if (primask == 0U)
+    {
+        __enable_irq();
+    }
+    return status;
+}
+
 HAL_StatusTypeDef StressControl_FDCAN_AddMessageToTxFifoQ(
         FDCAN_HandleTypeDef *hfdcan,
         const FDCAN_TxHeaderTypeDef *pTxHeader,
@@ -635,10 +729,18 @@ HAL_StatusTypeDef StressControl_FDCAN_AddMessageToTxFifoQ(
 {
     HAL_StatusTypeDef status;
 
-    status = HAL_FDCAN_AddMessageToTxFifoQ(
-        hfdcan,
-        pTxHeader,
-        pTxData);
+    if ((hfdcan == &hfdcan1) &&
+        (Traffic_IsDisturbed(&traffic_config, traffic_sent) != 0U))
+    {
+        status = StressControl_SendDisturbed(pTxHeader, pTxData);
+    }
+    else
+    {
+        status = HAL_FDCAN_AddMessageToTxFifoQ(
+            hfdcan,
+            pTxHeader,
+            pTxData);
+    }
 
     if ((status == HAL_OK) && (hfdcan == &hfdcan1))
     {

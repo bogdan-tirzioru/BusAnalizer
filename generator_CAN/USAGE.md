@@ -145,6 +145,8 @@ id 123                one 11-bit ID
 id 100 1ff            IDs 0x100 to 0x1FF in turn
 id 18ff0000           above 7FF: 29-bit ID
 id ext 123            29-bit ID with a small value
+id mix 100 1ff        each ID as an 11-bit and then as a 29-bit frame
+id mix 0 ff 18da0000  the same, 29-bit IDs starting at 0x18DA0000
 len 8                 payload bytes: 0-8 12 16 20 24 32 48 64
 len 8 32              the lengths from 8 to 32 in turn
 len all               every length the bus mode allows
@@ -154,11 +156,32 @@ frame classic         classic frames on an FD bus (at most 8 bytes)
 frame remote          classic remote frames: no data, `len` is the length asked for
 frame mix             FD bus: classic, fd, brs in turn
                       classic bus: data frames and remote frames in turn
+esi on                CAN FD frames marked "sender is error passive"
+esi mix               without and with that mark in turn (default: esi off)
 data count            counter pattern (default)
 data random           pseudo random, same values every run
 data 00               every byte 00, or any other hex byte
 defaults              everything as after reset
 ```
+
+Bus errors on purpose:
+
+```text
+disturb 50            destroy every 50th frame once (frames 49, 99, ...)
+disturb 50 20         the same, but only 20 times
+disturb off           default
+```
+
+The generator holds the bus dominant for 8 bits in the middle of the frame, with
+the TX pin of FDCAN2. Every node on the bus sees an error, then FDCAN1 sends the
+frame again. So a good receiver still gets every frame exactly once. The next
+frame waits until the repeated one is through.
+
+Each hit adds 8 to the transmit error counter and each good frame takes 1 off.
+From `disturb 9` on the counter stays low. Closer hits first make the generator
+error passive, and `disturb 1` drives it bus-off after about 35 frames; it comes
+back by itself after 0.1 s and goes on with the same frame. Use this only on a
+test bus: it disturbs all nodes.
 
 Rules:
 
@@ -171,7 +194,7 @@ Rules:
   `count` back to their defaults, so older test scripts behave as before.
 - Changing what is sent restarts the frame counter and the statistics at 0.
 - With several lengths, types and IDs, the length changes fastest, then the
-  type, then the ID: every combination is sent before the pattern repeats.
+  type, the `esi mix` mark, 11/29-bit and last the ID: every combination is sent before the pattern repeats.
 - Remote frames exist only in classic CAN and carry no data, so no counter
   either. They are checked by the order of ID and length: use an ID range or
   `len all` to see which frame is missing. With a single ID and length only the
@@ -181,13 +204,13 @@ Rules:
 `can status` adds a line with the current settings:
 
 ```text
-TRAFFIC state=RUNNING pace=burst:1,gap:20000-20000us count=500 id=std:100-100 len=64-64 frame=brs data=count
+TRAFFIC state=RUNNING pace=burst:1,gap:20000-20000us count=500 id=std:100-100 len=64-64 frame=brs data=count esi=off disturb=0/0
 ```
 
 After the last frame of a `count` run:
 
 ```text
-GENDONE sent=500 rx=500 seqErr=0 idErr=0 dlcErr=0 hdrErr=0 payErr=0 fifoLost=0
+GENDONE sent=500 rx=500 seqErr=0 idErr=0 dlcErr=0 hdrErr=0 payErr=0 fifoLost=0 disturbed=0
 ```
 
 `rx` and the error counters come from FDCAN2, which compares each frame with

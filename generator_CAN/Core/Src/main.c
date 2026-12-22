@@ -152,7 +152,8 @@ static void Generator_CAN_SetTxHeader(const TrafficFrame *frame)
   txHeader.TxFrameType = (frame->remote != 0U) ?
                          FDCAN_REMOTE_FRAME : FDCAN_DATA_FRAME;
   txHeader.DataLength = frame->dlc; /* FDCAN_DLC_BYTES_x is the DLC code */
-  txHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+  txHeader.ErrorStateIndicator = (frame->esi != 0U) ?
+                                 FDCAN_ESI_PASSIVE : FDCAN_ESI_ACTIVE;
   txHeader.BitRateSwitch = (frame->brs != 0U) ?
                            FDCAN_BRS_ON : FDCAN_BRS_OFF;
   txHeader.FDFormat = (frame->fd != 0U) ?
@@ -540,7 +541,11 @@ static void Generator_CAN_ServiceRx(void)
       bad = 1U;
     }
 
-    if ((rxHeader.RxFrameType != ((expected.remote != 0U) ?
+    /* An unplanned error passive mark is no fault of the frame: FDCAN1 sets
+     * it by itself after many bus errors. */
+    if (((expected.esi != 0U) &&
+         (rxHeader.ErrorStateIndicator != FDCAN_ESI_PASSIVE)) ||
+        (rxHeader.RxFrameType != ((expected.remote != 0U) ?
                                   FDCAN_REMOTE_FRAME : FDCAN_DATA_FRAME)) ||
         (rxHeader.FDFormat != ((expected.fd != 0U) ?
                                FDCAN_FD_CAN : FDCAN_CLASSIC_CAN)) ||
@@ -614,7 +619,7 @@ static void Generator_CAN_RecoverBusOff(void)
 /* One line when a "count <n>" run has finished. Test scripts wait for it. */
 static void Generator_CAN_ReportDone(void)
 {
-  char msg[160];
+  char msg[192];
 
   if (StressControl_TakeDoneEvent() == 0U)
   {
@@ -625,7 +630,7 @@ static void Generator_CAN_ReportDone(void)
 
   (void)snprintf(msg, sizeof(msg),
                  "GENDONE sent=%lu rx=%lu seqErr=%lu idErr=%lu dlcErr=%lu "
-                 "hdrErr=%lu payErr=%lu fifoLost=%lu\r\n",
+                 "hdrErr=%lu payErr=%lu fifoLost=%lu disturbed=%lu\r\n",
                  (unsigned long)can_tx_count,
                  (unsigned long)can_rx_count,
                  (unsigned long)can_rx_sequence_errors,
@@ -633,7 +638,8 @@ static void Generator_CAN_ReportDone(void)
                  (unsigned long)can_rx_dlc_errors,
                  (unsigned long)can_rx_header_errors,
                  (unsigned long)can_rx_payload_errors,
-                 (unsigned long)can_rx_fifo_lost_events);
+                 (unsigned long)can_rx_fifo_lost_events,
+                 (unsigned long)StressControl_GetDisturbed());
   Generator_CAN_SendText(msg);
 }
 /* USER CODE END 0 */

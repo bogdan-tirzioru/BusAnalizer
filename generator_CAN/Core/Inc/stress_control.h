@@ -30,6 +30,8 @@ void StressControl_PumpUart(void);
 
 /* Configuration of the frames being sent now. */
 const TrafficConfig *StressControl_GetConfig(void);
+/* Frames destroyed by "disturb" since frame 0. */
+uint32_t StressControl_GetDisturbed(void);
 
 /* Call after the frame counter restarted at 0. */
 void StressControl_CounterRestarted(void);

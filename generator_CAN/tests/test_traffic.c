@@ -59,7 +59,8 @@ static void TestParse(void)
         "len 9", "len 65", "len 64 8", "len", "frame", "frame x", "data",
         "data 100", "data xx", "id mix", "id mix 800", "id mix 5 4",
         "id mix 0 1 1fffffff", "esi", "esi x", "disturb",
-        "disturb 0", "disturb 5 0", "disturb x", "gap 9999999999us"
+        "disturb 0", "disturb 5 0", "disturb x",
+        "disturb shift", "disturb shift 1001", "disturb shift -1", "gap 9999999999us"
     };
     TrafficConfig c, before;
     size_t i;
@@ -190,10 +191,16 @@ static void TestIdMixEsiDisturb(void)
     CHECK((n == 3U) && Traffic_IsDisturbed(&c, 9U) && Traffic_IsDisturbed(&c, 29U));
     (void)Run(&c, "disturb 1");
     CHECK(Traffic_IsDisturbed(&c, 0U) && Traffic_IsDisturbed(&c, 999U));
+    CHECK(Run(&c, "disturb shift 200") == TRAFFIC_CMD_PLAN);
+    CHECK((c.disturb_shift_ns == 200U) && (c.disturb_every == 1U));
     (void)Run(&c, "disturb off");
+    CHECK(c.disturb_shift_ns == 200U);
+    Traffic_DefaultPlan(&c, 1U);
+    CHECK(c.disturb_shift_ns == 0U);
     CHECK(!Traffic_IsDisturbed(&c, 9U));
 
     (void)Run(&c, "disturb 4294967295 4294967295");
+    (void)Run(&c, "disturb shift 1000");
     (void)Run(&c, "burst 100000 60000000us 60000000us");
     (void)Run(&c, "count 4294967295");
     (void)Run(&c, "id mix 700 7ff 1ffffe00");

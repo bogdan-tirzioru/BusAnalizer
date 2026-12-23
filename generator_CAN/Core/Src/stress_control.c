@@ -51,13 +51,32 @@ static uint8_t uart_ring[STRESS_CONTROL_UART_RING_SIZE];
 static uint32_t uart_ring_head = 0U;
 static uint32_t uart_ring_tail = 0U;
 
+/* A debugger that disconnects switches the cycle counter off. Without it no
+ * pause and no 'count' would ever end, so switch it on again. */
+static void StressControl_CycleCounterOn(void)
+{
+    if ((CoreDebug->DEMCR & CoreDebug_DEMCR_TRCENA_Msk) == 0U)
+    {
+        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+        __DSB();
+        DWT->LAR = 0xC5ACCE55U;
+    }
+    if ((DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U)
+    {
+        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    }
+}
+
 /* Monotonic time from the CPU cycle counter. The 32-bit counter wraps every
  * 10 s at 400 MHz; the main loop calls this far more often. */
 static uint64_t StressControl_NowNs(void)
 {
     static uint32_t last_cycles = 0U;
     static uint64_t total_cycles = 0U;
-    uint32_t cycles = DWT->CYCCNT;
+    uint32_t cycles;
+
+    StressControl_CycleCounterOn();
+    cycles = DWT->CYCCNT;
 
     total_cycles += (uint32_t)(cycles - last_cycles);
     last_cycles = cycles;
@@ -147,6 +166,7 @@ static void StressControl_PrintHelp(void)
         "  frame classic|remote|mix  (FD bus: also fd|brs)\r\n"
         "  esi off|on|mix             FD frames marked error passive\r\n"
         "  disturb <n> [<total>]|off  destroy every n-th frame once\r\n"
+        "  disturb shift <ns>         start the error later, 0..1000\r\n"
         "  data count|random|<hex byte>\r\n"
         " defaults                    settings after reset\r\n"
         "Times: 500us 20ms 1s\r\n");
@@ -512,10 +532,7 @@ void StressControl_Poll(void)
 
 void StressControl_Init(void)
 {
-    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-    DWT->LAR = 0xC5ACCE55U;
-    DWT->CYCCNT = 0U;
-    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    StressControl_CycleCounterOn();
 
     Traffic_DefaultPace(&traffic_config);
     Traffic_DefaultPlan(&traffic_config, 1U);
@@ -674,7 +691,9 @@ static HAL_StatusTypeDef StressControl_SendDisturbed(
                     hfdcan1.Init.NominalTimeSeg2);
     uint32_t offset = ((pTxHeader->IdType == FDCAN_EXTENDED_ID) ?
                        STRESS_CONTROL_DISTURB_EXT_BIT :
-                       STRESS_CONTROL_DISTURB_STD_BIT) * bit;
+                       STRESS_CONTROL_DISTURB_STD_BIT) * bit +
+                      (traffic_config.disturb_shift_ns *
+                       (SystemCoreClock / 1000000U)) / 1000U;
     uint32_t primask = __get_PRIMASK();
     uint32_t start;
     HAL_StatusTypeDef status;

@@ -9,6 +9,7 @@
 #define TRAFFIC_STRESS_MAX_FPS    4300U
 #define TRAFFIC_RATE_MAX_FPS      20000U
 #define TRAFFIC_BURST_MAX         100000U
+#define TRAFFIC_DISTURB_SHIFT_MAX_NS 1000U
 #define TRAFFIC_GAP_MAX_US        60000000U
 #define TRAFFIC_CATCH_UP_FRAMES   32U      /* one FDCAN TX FIFO */
 #define TRAFFIC_RANDOM_SEED       0x2545F491U
@@ -35,7 +36,7 @@ static const char usage_len[]   =
     "len <bytes> [<last bytes>] or len all (CAN FD: 0-8 12 16 20 24 32 48 64)";
 static const char usage_frame[] = "frame classic|remote|mix, FD bus also fd|brs";
 static const char usage_esi[]   = "esi off|on|mix (CAN FD bus only)";
-static const char usage_disturb[] = "disturb <every n-th frame> [<how many>] or disturb off";
+static const char usage_disturb[] = "disturb <every n-th frame> [<how many>], disturb shift <0..1000 ns> or disturb off";
 static const char usage_data[]  = "data count|random|<hex byte>";
 
 /* ------------------------------------------------------------------------ */
@@ -266,6 +267,12 @@ static uint8_t Traffic_ParseDisturb(char tokens[][TRAFFIC_TOKEN_SIZE],
                                     uint32_t count,
                                     TrafficConfig *config)
 {
+    if ((count == 3U) && (strcmp(tokens[1], "shift") == 0))
+    {
+        return Traffic_ParseNumber(tokens[2], 10U, TRAFFIC_DISTURB_SHIFT_MAX_NS,
+                                   &config->disturb_shift_ns);
+    }
+
     config->disturb_every = 0U;
     config->disturb_total = 0U;
 
@@ -603,6 +610,7 @@ void Traffic_DefaultPlan(TrafficConfig *config, uint8_t bus_fd)
     config->esi = TRAFFIC_ESI_OFF;
     config->disturb_every = 0U;
     config->disturb_total = 0U;
+    config->disturb_shift_ns = 0U;
     config->count = 0U;
 }
 
@@ -680,7 +688,7 @@ int Traffic_Describe(const TrafficConfig *config, TrafficState state,
 
     return snprintf(text, size,
                     "TRAFFIC state=%s pace=%s count=%lu id=%s "
-                    "len=%u-%u frame=%s data=%s esi=%s disturb=%lu/%lu\r\n",
+                    "len=%u-%u frame=%s data=%s esi=%s disturb=%lu/%lu shift=%luns\r\n",
                     state_name[state], pace,
                     (unsigned long)config->count,
                     ids,
@@ -689,7 +697,8 @@ int Traffic_Describe(const TrafficConfig *config, TrafficState state,
                     frame_name[config->frame], data,
                     esi_name[config->esi],
                     (unsigned long)config->disturb_every,
-                    (unsigned long)config->disturb_total);
+                    (unsigned long)config->disturb_total,
+                    (unsigned long)config->disturb_shift_ns);
 }
 
 /* ------------------------------------------------------------------------ */

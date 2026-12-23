@@ -206,19 +206,32 @@ static HAL_StatusTypeDef Generator_CAN_ConfigureHandle(
     uint32_t data_bitrate)
 {
   uint32_t nominal_prescaler;
+  uint32_t nominal_seg1 = 139U;
+  uint32_t nominal_seg2 = 20U;
   uint32_t data_prescaler = 1U;
   uint32_t data_sjw = 3U;
   uint32_t data_seg1 = 12U;
   uint32_t data_seg2 = 3U;
 
-  /* 80 MHz / (prescaler * (1 + 13 + 2)), sample point 87.5%. */
+  /*
+   * 80 MHz / (prescaler * (1 + 139 + 20)), sample point 87.5%.
+   * Keep the prescaler small. A node switches to the data rate at a time step
+   * of its nominal prescaler. With a prescaler of 40 a step is as long as two
+   * data bits at 4 Mbit/s, and FDCAN2, which starts at another moment than
+   * FDCAN1, could read the data in the wrong place until the next restart.
+   */
   switch (nominal_bitrate)
   {
   case 125000UL:
   case 250000UL:
   case 500000UL:
+    nominal_prescaler = 500000UL / nominal_bitrate;
+    break;
   case 1000000UL:
-    nominal_prescaler = 5000000UL / nominal_bitrate;
+    /* 80 MHz / (1 + 69 + 10), sample point 87.5%. */
+    nominal_prescaler = 1U;
+    nominal_seg1 = 69U;
+    nominal_seg2 = 10U;
     break;
   default:
     return HAL_ERROR;
@@ -253,9 +266,9 @@ static HAL_StatusTypeDef Generator_CAN_ConfigureHandle(
   hfdcan->Init.FrameFormat = (can_fd != 0U) ?
                              FDCAN_FRAME_FD_BRS : FDCAN_FRAME_CLASSIC;
   hfdcan->Init.NominalPrescaler = nominal_prescaler;
-  hfdcan->Init.NominalSyncJumpWidth = 2U;
-  hfdcan->Init.NominalTimeSeg1 = 13U;
-  hfdcan->Init.NominalTimeSeg2 = 2U;
+  hfdcan->Init.NominalSyncJumpWidth = nominal_seg2;
+  hfdcan->Init.NominalTimeSeg1 = nominal_seg1;
+  hfdcan->Init.NominalTimeSeg2 = nominal_seg2;
   hfdcan->Init.DataPrescaler = data_prescaler;
   hfdcan->Init.DataSyncJumpWidth = data_sjw;
   hfdcan->Init.DataTimeSeg1 = data_seg1;
@@ -709,6 +722,17 @@ int main(void)
                     HAL_MAX_DELAY);
 
   StressControl_Init();
+
+  /* Same bit timing after a reset as after a 'can' command. */
+  if ((Generator_CAN_ConfigureHandle(&hfdcan1, generator_can_fd,
+                                     generator_nominal_bitrate,
+                                     generator_data_bitrate) != HAL_OK) ||
+      (Generator_CAN_ConfigureHandle(&hfdcan2, generator_can_fd,
+                                     generator_nominal_bitrate,
+                                     generator_data_bitrate) != HAL_OK))
+  {
+      Error_Handler();
+  }
 
   /* CAN2 accepts all non-matching standard/extended frames into FIFO0 */
   if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan2,

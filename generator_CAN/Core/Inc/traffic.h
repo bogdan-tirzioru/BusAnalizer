@@ -74,6 +74,7 @@ typedef struct
     /* bus errors made on purpose: every n-th frame, 0 = never */
     uint32_t disturb_every;
     uint32_t disturb_total;    /* stop after this many, 0 = no limit */
+    uint32_t disturb_shift_ns; /* start the error this much later */
 
     uint32_t count;            /* frames per run, 0 = no limit */
 } TrafficConfig;

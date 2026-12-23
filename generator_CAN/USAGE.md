@@ -170,12 +170,18 @@ Bus errors on purpose:
 disturb 50            destroy every 50th frame once (frames 49, 99, ...)
 disturb 50 20         the same, but only 20 times
 disturb off           default
+disturb shift 200     start the error 200 ns later, 0 to 1000 (default 0)
 ```
 
 The generator holds the bus dominant for 8 bits in the middle of the frame, with
 the TX pin of FDCAN2. Every node on the bus sees an error, then FDCAN1 sends the
 frame again. So a good receiver still gets every frame exactly once. The next
 frame waits until the repeated one is through.
+
+`disturb shift` moves the start of the error within a bit, because a receiver
+can cope with one moment and not with another. At 1M/5M, BusAnalizerII loses no
+frames at 0 or from 300 to 500, but some at 50 to 250. The shift stays until the
+next `can ...` or `defaults` command.
 
 Each hit adds 8 to the transmit error counter and each good frame takes 1 off.
 From `disturb 9` on the counter stays low. Closer hits first make the generator
@@ -205,7 +211,7 @@ Rules:
 `can status` adds a line with the current settings:
 
 ```text
-TRAFFIC state=RUNNING pace=burst:1,gap:20000-20000us count=500 id=std:100-100 len=64-64 frame=brs data=count esi=off disturb=0/0
+TRAFFIC state=RUNNING pace=burst:1,gap:20000-20000us count=500 id=std:100-100 len=64-64 frame=brs data=count esi=off disturb=0/0 shift=0ns
 ```
 
 After the last frame of a `count` run:

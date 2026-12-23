@@ -166,6 +166,7 @@ static void StressControl_PrintHelp(void)
         "  frame classic|remote|mix  (FD bus: also fd|brs)\r\n"
         "  esi off|on|mix             FD frames marked error passive\r\n"
         "  disturb <n> [<total>]|off  destroy every n-th frame once\r\n"
+        "  disturb shift <ns>         start the error later, 0..1000\r\n"
         "  data count|random|<hex byte>\r\n"
         " defaults                    settings after reset\r\n"
         "Times: 500us 20ms 1s\r\n");
@@ -690,7 +691,9 @@ static HAL_StatusTypeDef StressControl_SendDisturbed(
                     hfdcan1.Init.NominalTimeSeg2);
     uint32_t offset = ((pTxHeader->IdType == FDCAN_EXTENDED_ID) ?
                        STRESS_CONTROL_DISTURB_EXT_BIT :
-                       STRESS_CONTROL_DISTURB_STD_BIT) * bit;
+                       STRESS_CONTROL_DISTURB_STD_BIT) * bit +
+                      (traffic_config.disturb_shift_ns *
+                       (SystemCoreClock / 1000000U)) / 1000U;
     uint32_t primask = __get_PRIMASK();
     uint32_t start;
     HAL_StatusTypeDef status;

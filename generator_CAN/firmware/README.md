@@ -1,10 +1,10 @@
 # Ready-to-flash firmware
 
-`generator_CAN.hex` is built from commit fe2aad4 (Debug settings, `-O0`,
-arm-none-eabi-gcc from Ubuntu, not CubeIDE). Confirmed on the
-board and with BusAnalizerII on 2026-12-23.
+`generator_CAN.hex` is built from commit eb88247 (Debug settings, `-O0`,
+arm-none-eabi-gcc from Ubuntu, not CubeIDE). Not yet
+confirmed on the board.
 
-sha256: `31c6983fdae65b7b72e063f12676898f92ffc1c87a05430ef36f911e677a935e`
+sha256: `97214029eaff79d0efa58a9f28e107b4da1e4e8ca1c08f619d659affc1c4ce44`
 
 Flash it with a J-Link on connector X1:
 

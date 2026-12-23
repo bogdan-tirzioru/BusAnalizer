@@ -57,7 +57,9 @@ static void TestParse(void)
         "gap 61s", "gap 5ms 1ms", "gap 1ms 2ms 3ms", "burst 5", "burst 0 1ms",
         "count", "count 4294967296", "id", "id 20000000", "id 200 100", "id g",
         "len 9", "len 65", "len 64 8", "len", "frame", "frame x", "data",
-        "data 100", "data xx", "gap 9999999999us"
+        "data 100", "data xx", "id mix", "id mix 800", "id mix 5 4",
+        "id mix 0 1 1fffffff", "esi", "esi x", "disturb",
+        "disturb 0", "disturb 5 0", "disturb x", "gap 9999999999us"
     };
     TrafficConfig c, before;
     size_t i;
@@ -91,6 +93,9 @@ static void TestParse(void)
 
     Defaults(&c, 0U);
     CHECK(Run(&c, "frame brs") == TRAFFIC_CMD_INVALID);
+    CHECK(Run(&c, "frame fd") == TRAFFIC_CMD_INVALID);
+    CHECK(Run(&c, "esi on") == TRAFFIC_CMD_INVALID);
+    CHECK((Run(&c, "frame remote") == TRAFFIC_CMD_PLAN) && (c.frame == TRAFFIC_FRAME_REMOTE));
     CHECK(Run(&c, "len 12") == TRAFFIC_CMD_INVALID);
     CHECK((Run(&c, "len all") == TRAFFIC_CMD_PLAN) && (c.len_last == 8U));
 }
@@ -117,6 +122,82 @@ static void TestCombinations(void)
     }
     for (i = 0U; i < sizeof(seen); i++) n += ((uint8_t *)seen)[i];
     CHECK(n == 96U);
+}
+
+static void TestRemote(void)
+{
+    TrafficConfig c;
+    TrafficFrame f;
+    uint32_t i;
+
+    /* On an FD bus the default 64 bytes shrink to a request for 8. */
+    Defaults(&c, 1U);
+    (void)Run(&c, "frame remote");
+    Traffic_BuildFrame(&c, 5U, &f);
+    CHECK(f.remote && !f.fd && !f.brs && (f.dlc == 8U) && (f.length == 0U));
+    CHECK(Traffic_MaxLength(&c) == 8U);
+
+    /* Classic bus, mix: all lengths as data, then the same as remote. */
+    Defaults(&c, 0U);
+    (void)Run(&c, "len all");
+    (void)Run(&c, "frame mix");
+    (void)Run(&c, "id 100 102");
+    for (i = 0U; i < 54U; i++)
+    {
+        Traffic_BuildFrame(&c, i, &f);
+        CHECK(!f.fd && (f.remote == ((i / 9U) % 2U)) && (f.dlc == (i % 9U)));
+        CHECK(f.id == (0x100U + ((i / 18U) % 3U)));
+        if (f.remote)
+        {
+            CHECK(Traffic_CounterFromRemote(&c, f.id, 0U, f.dlc, i) == i);
+            if (i >= 12U) /* three frames lost before this one */
+                CHECK(Traffic_CounterFromRemote(&c, f.id, 0U, f.dlc, i - 3U) == i);
+        }
+    }
+    CHECK(Traffic_CounterFromRemote(&c, 0x200U, 0U, 1U, 77U) == 77U);
+}
+
+static void TestIdMixEsiDisturb(void)
+{
+    TrafficConfig c;
+    TrafficFrame f;
+    char text[224];
+    uint32_t i, n;
+
+    Defaults(&c, 1U);
+    (void)Run(&c, "id mix 7f0 7ff 18da0000");
+    (void)Run(&c, "esi mix");
+    for (i = 0U; i < 128U; i++)
+    {
+        Traffic_BuildFrame(&c, i, &f);
+        n = (i / 4U) % 16U;
+        CHECK(f.esi == (i % 2U));
+        CHECK(f.extended == ((i / 2U) % 2U));
+        CHECK(f.id == ((f.extended ? 0x18DA0000U : 0x7F0U) + n));
+    }
+    CHECK(Traffic_Describe(&c, TRAFFIC_RUNNING, text, sizeof(text)) < (int)sizeof(text));
+    CHECK(strstr(text, "id=mix:7F0-7FF+18DA0000 ") != NULL);
+
+    CHECK((Run(&c, "id 5") == TRAFFIC_CMD_PLAN) && !c.id_mix);
+    (void)Run(&c, "esi on");
+    (void)Run(&c, "frame classic");
+    Traffic_BuildFrame(&c, 0U, &f);
+    CHECK(!f.esi && !f.extended);
+
+    CHECK(!Traffic_IsDisturbed(&c, 0U));
+    (void)Run(&c, "disturb 10 3");
+    for (i = 0U, n = 0U; i < 1000U; i++) n += Traffic_IsDisturbed(&c, i);
+    CHECK((n == 3U) && Traffic_IsDisturbed(&c, 9U) && Traffic_IsDisturbed(&c, 29U));
+    (void)Run(&c, "disturb 1");
+    CHECK(Traffic_IsDisturbed(&c, 0U) && Traffic_IsDisturbed(&c, 999U));
+    (void)Run(&c, "disturb off");
+    CHECK(!Traffic_IsDisturbed(&c, 9U));
+
+    (void)Run(&c, "disturb 4294967295 4294967295");
+    (void)Run(&c, "burst 100000 60000000us 60000000us");
+    (void)Run(&c, "count 4294967295");
+    (void)Run(&c, "id mix 700 7ff 1ffffe00");
+    CHECK(Traffic_Describe(&c, TRAFFIC_RUNNING, text, sizeof(text)) < (int)sizeof(text));
 }
 
 static void TestShortCounter(void)
@@ -224,6 +305,8 @@ static int PrintFrames(int argc, char **argv)
         Traffic_BuildFrame(&c, i, &f);
         printf("%lX %u %u %u ", (unsigned long)f.id, f.extended, f.fd, f.brs);
         for (k = 0U; k < f.length; k++) printf("%02X", f.data[k]);
+        if (f.remote) printf("R%u", f.dlc);
+        if (f.esi) printf(" E");
         printf("\n");
     }
     return 0;
@@ -239,6 +322,8 @@ int main(int argc, char **argv)
     TestLegacyFrame();
     TestParse();
     TestCombinations();
+    TestRemote();
+    TestIdMixEsiDisturb();
     TestShortCounter();
     TestPacing();
     printf(failures ? "%d check(s) FAILED\n" : "traffic.c: all checks passed\n", failures);

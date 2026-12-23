@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define TRAFFIC_MAX_TOKENS        4U
+#define TRAFFIC_MAX_TOKENS        5U
 #define TRAFFIC_TOKEN_SIZE        16U
 
 #define TRAFFIC_STRESS_MAX_FPS    4300U
@@ -12,6 +12,7 @@
 #define TRAFFIC_GAP_MAX_US        60000000U
 #define TRAFFIC_CATCH_UP_FRAMES   32U      /* one FDCAN TX FIFO */
 #define TRAFFIC_RANDOM_SEED       0x2545F491U
+#define TRAFFIC_REMOTE_SEARCH     256U     /* frames to look ahead after a loss */
 #define TRAFFIC_NS_PER_S          1000000000ULL
 
 #define TRAFFIC_ID_STD_MAX        0x7FFU
@@ -29,10 +30,12 @@ static const char usage_rate[]  = "rate <1..20000 frame/s>";
 static const char usage_gap[]   = "gap <time> [<max time>], e.g. gap 20ms";
 static const char usage_burst[] = "burst <frames> <time> [<max time>]";
 static const char usage_count[] = "count <frames>, 0 = no limit";
-static const char usage_id[]    = "id [ext] <hex> [<last hex>]";
+static const char usage_id[]    = "id [ext] <hex> [<last hex>] or id mix <hex> [<last hex> [<29-bit hex>]]";
 static const char usage_len[]   =
     "len <bytes> [<last bytes>] or len all (CAN FD: 0-8 12 16 20 24 32 48 64)";
-static const char usage_frame[] = "frame classic|fd|brs|mix (classic bus: classic)";
+static const char usage_frame[] = "frame classic|remote|mix, FD bus also fd|brs";
+static const char usage_esi[]   = "esi off|on|mix (CAN FD bus only)";
+static const char usage_disturb[] = "disturb <every n-th frame> [<how many>] or disturb off";
 static const char usage_data[]  = "data count|random|<hex byte>";
 
 /* ------------------------------------------------------------------------ */
@@ -224,12 +227,105 @@ static uint8_t Traffic_ParseGap(char tokens[][TRAFFIC_TOKEN_SIZE],
     return 1U;
 }
 
+/* id mix <first> [<last> [<first 29-bit ID>]] */
+static uint8_t Traffic_ParseIdMix(char tokens[][TRAFFIC_TOKEN_SIZE],
+                                  uint32_t count,
+                                  TrafficConfig *config)
+{
+    if ((count < 3U) || (count > 5U) ||
+        (Traffic_ParseNumber(tokens[2], 16U, TRAFFIC_ID_STD_MAX,
+                             &config->id_first) == 0U))
+    {
+        return 0U;
+    }
+
+    config->id_last = config->id_first;
+    if ((count >= 4U) &&
+        ((Traffic_ParseNumber(tokens[3], 16U, TRAFFIC_ID_STD_MAX,
+                              &config->id_last) == 0U) ||
+         (config->id_last < config->id_first)))
+    {
+        return 0U;
+    }
+
+    config->id_ext_first = config->id_first;
+    if ((count == 5U) &&
+        (Traffic_ParseNumber(tokens[4], 16U,
+                             TRAFFIC_ID_EXT_MAX - (config->id_last - config->id_first),
+                             &config->id_ext_first) == 0U))
+    {
+        return 0U;
+    }
+
+    config->id_extended = 0U;
+    config->id_mix = 1U;
+    return 1U;
+}
+
+static uint8_t Traffic_ParseDisturb(char tokens[][TRAFFIC_TOKEN_SIZE],
+                                    uint32_t count,
+                                    TrafficConfig *config)
+{
+    config->disturb_every = 0U;
+    config->disturb_total = 0U;
+
+    if ((count == 2U) && (strcmp(tokens[1], "off") == 0))
+    {
+        return 1U;
+    }
+
+    if (((count != 2U) && (count != 3U)) ||
+        (Traffic_ParseNumber(tokens[1], 10U, 0xFFFFFFFFU,
+                             &config->disturb_every) == 0U) ||
+        (config->disturb_every == 0U))
+    {
+        return 0U;
+    }
+
+    return ((count == 2U) ||
+            ((Traffic_ParseNumber(tokens[2], 10U, 0xFFFFFFFFU,
+                                  &config->disturb_total) != 0U) &&
+             (config->disturb_total != 0U))) ? 1U : 0U;
+}
+
+static uint8_t Traffic_ParseEsi(const char *text, TrafficConfig *config)
+{
+    if (strcmp(text, "off") == 0)
+    {
+        config->esi = TRAFFIC_ESI_OFF;
+        return 1U;
+    }
+
+    if (config->bus_fd == 0U)
+    {
+        return 0U;
+    }
+
+    if (strcmp(text, "on") == 0)
+    {
+        config->esi = TRAFFIC_ESI_ON;
+        return 1U;
+    }
+
+    if (strcmp(text, "mix") == 0)
+    {
+        config->esi = TRAFFIC_ESI_MIX;
+        return 1U;
+    }
+    return 0U;
+}
+
 static uint8_t Traffic_ParseId(char tokens[][TRAFFIC_TOKEN_SIZE],
                                uint32_t count,
                                TrafficConfig *config)
 {
     uint32_t arg = 1U;
     uint8_t extended = 0U;
+
+    if ((count > arg) && (strcmp(tokens[arg], "mix") == 0))
+    {
+        return Traffic_ParseIdMix(tokens, count, config);
+    }
 
     if ((count > arg) && (strcmp(tokens[arg], "ext") == 0))
     {
@@ -259,6 +355,7 @@ static uint8_t Traffic_ParseId(char tokens[][TRAFFIC_TOKEN_SIZE],
         }
     }
 
+    config->id_mix = 0U;
     config->id_extended =
         ((extended != 0U) || (config->id_last > TRAFFIC_ID_STD_MAX)) ? 1U : 0U;
     return 1U;
@@ -307,6 +404,18 @@ static uint8_t Traffic_ParseFrame(const char *text, TrafficConfig *config)
         return 1U;
     }
 
+    if (strcmp(text, "remote") == 0)
+    {
+        config->frame = TRAFFIC_FRAME_REMOTE;
+        return 1U;
+    }
+
+    if (strcmp(text, "mix") == 0)
+    {
+        config->frame = TRAFFIC_FRAME_MIX;
+        return 1U;
+    }
+
     if (config->bus_fd == 0U)
     {
         return 0U;
@@ -319,10 +428,6 @@ static uint8_t Traffic_ParseFrame(const char *text, TrafficConfig *config)
     else if (strcmp(text, "brs") == 0)
     {
         config->frame = TRAFFIC_FRAME_BRS;
-    }
-    else if (strcmp(text, "mix") == 0)
-    {
-        config->frame = TRAFFIC_FRAME_MIX;
     }
     else
     {
@@ -436,6 +541,18 @@ TrafficCommand Traffic_Parse(const char *line,
         result = TRAFFIC_CMD_PLAN;
         ok = (count == 2U) ? Traffic_ParseFrame(tokens[1], &next) : 0U;
     }
+    else if (strcmp(tokens[0], "esi") == 0)
+    {
+        *usage = usage_esi;
+        result = TRAFFIC_CMD_PLAN;
+        ok = (count == 2U) ? Traffic_ParseEsi(tokens[1], &next) : 0U;
+    }
+    else if (strcmp(tokens[0], "disturb") == 0)
+    {
+        *usage = usage_disturb;
+        result = TRAFFIC_CMD_PLAN;
+        ok = Traffic_ParseDisturb(tokens, count, &next);
+    }
     else if (strcmp(tokens[0], "data") == 0)
     {
         *usage = usage_data;
@@ -481,6 +598,11 @@ void Traffic_DefaultPlan(TrafficConfig *config, uint8_t bus_fd)
     config->frame = (bus_fd != 0U) ? TRAFFIC_FRAME_BRS : TRAFFIC_FRAME_CLASSIC;
     config->data = TRAFFIC_DATA_COUNT;
     config->data_byte = 0U;
+    config->id_mix = 0U;
+    config->id_ext_first = 0U;
+    config->esi = TRAFFIC_ESI_OFF;
+    config->disturb_every = 0U;
+    config->disturb_total = 0U;
     config->count = 0U;
 }
 
@@ -497,7 +619,8 @@ uint32_t Traffic_MaxLength(const TrafficConfig *config)
 {
     uint32_t length = dlc_to_length[config->len_last];
 
-    if ((config->frame == TRAFFIC_FRAME_CLASSIC) && (length > 8U))
+    if (((config->frame == TRAFFIC_FRAME_CLASSIC) ||
+         (config->frame == TRAFFIC_FRAME_REMOTE)) && (length > 8U))
     {
         length = 8U;
     }
@@ -508,8 +631,10 @@ int Traffic_Describe(const TrafficConfig *config, TrafficState state,
                      char *text, size_t size)
 {
     static const char *const state_name[] = { "STOPPED", "RUNNING", "DONE" };
-    static const char *const frame_name[] = { "classic", "fd", "brs", "mix" };
+    static const char *const frame_name[] = { "classic", "fd", "brs", "mix", "remote" };
+    static const char *const esi_name[] = { "off", "on", "mix" };
     char pace[48];
+    char ids[40];
     char data[8];
 
     if (config->pace == TRAFFIC_PACE_RATE)
@@ -540,17 +665,31 @@ int Traffic_Describe(const TrafficConfig *config, TrafficState state,
                        (config->data == TRAFFIC_DATA_RANDOM) ? "random" : "count");
     }
 
+    (void)snprintf(ids, sizeof(ids), "%s:%lX-%lX",
+                   (config->id_mix != 0U) ? "mix" :
+                   ((config->id_extended != 0U) ? "ext" : "std"),
+                   (unsigned long)config->id_first,
+                   (unsigned long)config->id_last);
+    if (config->id_mix != 0U)
+    {
+        size_t used = strlen(ids);
+
+        (void)snprintf(&ids[used], sizeof(ids) - used, "+%lX",
+                       (unsigned long)config->id_ext_first);
+    }
+
     return snprintf(text, size,
-                    "TRAFFIC state=%s pace=%s count=%lu id=%s:%lX-%lX "
-                    "len=%u-%u frame=%s data=%s\r\n",
+                    "TRAFFIC state=%s pace=%s count=%lu id=%s "
+                    "len=%u-%u frame=%s data=%s esi=%s disturb=%lu/%lu\r\n",
                     state_name[state], pace,
                     (unsigned long)config->count,
-                    (config->id_extended != 0U) ? "ext" : "std",
-                    (unsigned long)config->id_first,
-                    (unsigned long)config->id_last,
+                    ids,
                     (unsigned)dlc_to_length[config->len_first],
                     (unsigned)dlc_to_length[config->len_last],
-                    frame_name[config->frame], data);
+                    frame_name[config->frame], data,
+                    esi_name[config->esi],
+                    (unsigned long)config->disturb_every,
+                    (unsigned long)config->disturb_total);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -569,8 +708,9 @@ void Traffic_BuildFrame(const TrafficConfig *config,
                         uint32_t counter,
                         TrafficFrame *frame)
 {
-    /* Length changes fastest, then frame type, then ID, so every combination
-     * is sent before the pattern repeats. */
+    /* Length changes fastest, then frame type, error passive mark, 11/29-bit
+     * and last the ID, so every combination is sent before the pattern
+     * repeats. */
     uint32_t index = counter;
     uint32_t len_count = (uint32_t)config->len_last - config->len_first + 1U;
     uint32_t id_count = config->id_last - config->id_first + 1U;
@@ -581,22 +721,55 @@ void Traffic_BuildFrame(const TrafficConfig *config,
     frame->dlc = (uint8_t)(config->len_first + (index % len_count));
     index /= len_count;
 
-    if (kind == TRAFFIC_FRAME_MIX)
+    if ((kind == TRAFFIC_FRAME_MIX) && (config->bus_fd == 0U))
+    {
+        kind = ((index % 2U) == 0U) ? TRAFFIC_FRAME_CLASSIC : TRAFFIC_FRAME_REMOTE;
+        index /= 2U;
+    }
+    else if (kind == TRAFFIC_FRAME_MIX)
     {
         kind = (TrafficFrameKind)(index % 3U);
         index /= 3U;
     }
 
-    frame->id = config->id_first + (index % id_count);
+    frame->esi = (config->esi == TRAFFIC_ESI_ON) ? 1U : 0U;
+    if (config->esi == TRAFFIC_ESI_MIX)
+    {
+        frame->esi = (uint8_t)(index % 2U);
+        index /= 2U;
+    }
+
     frame->extended = config->id_extended;
-    frame->fd = (kind != TRAFFIC_FRAME_CLASSIC) ? 1U : 0U;
+    if (config->id_mix != 0U)
+    {
+        frame->extended = (uint8_t)(index % 2U);
+        index /= 2U;
+    }
+
+    frame->id = (index % id_count) +
+                (((config->id_mix != 0U) && (frame->extended != 0U)) ?
+                 config->id_ext_first : config->id_first);
+    frame->remote = (kind == TRAFFIC_FRAME_REMOTE) ? 1U : 0U;
+    frame->fd = ((kind == TRAFFIC_FRAME_FD) || (kind == TRAFFIC_FRAME_BRS)) ? 1U : 0U;
     frame->brs = (kind == TRAFFIC_FRAME_BRS) ? 1U : 0U;
+
+    if (frame->fd == 0U)
+    {
+        frame->esi = 0U;   /* classic frames have no such bit */
+    }
 
     if ((frame->fd == 0U) && (frame->dlc > TRAFFIC_DLC_8))
     {
         frame->dlc = TRAFFIC_DLC_8;
     }
     frame->length = dlc_to_length[frame->dlc];
+
+    if (frame->remote != 0U)
+    {
+        frame->length = 0U;
+        memset(frame->data, 0, 8U);
+        return;
+    }
 
     for (i = 0U; (i < 4U) && (i < frame->length); i++)
     {
@@ -628,6 +801,18 @@ void Traffic_BuildFrame(const TrafficConfig *config,
     }
 }
 
+uint8_t Traffic_IsDisturbed(const TrafficConfig *config, uint32_t counter)
+{
+    if ((config->disturb_every == 0U) ||
+        ((counter % config->disturb_every) != (config->disturb_every - 1U)))
+    {
+        return 0U;
+    }
+
+    return ((config->disturb_total == 0U) ||
+            ((counter / config->disturb_every) < config->disturb_total)) ? 1U : 0U;
+}
+
 uint32_t Traffic_CounterFromData(const uint8_t *data,
                                  uint32_t length,
                                  uint32_t expected)
@@ -643,6 +828,27 @@ uint32_t Traffic_CounterFromData(const uint8_t *data,
     }
 
     return expected + ((low - expected) & mask);
+}
+
+uint32_t Traffic_CounterFromRemote(const TrafficConfig *config,
+                                   uint32_t id,
+                                   uint8_t extended,
+                                   uint32_t dlc,
+                                   uint32_t expected)
+{
+    TrafficFrame frame;
+    uint32_t i;
+
+    for (i = 0U; i < TRAFFIC_REMOTE_SEARCH; i++)
+    {
+        Traffic_BuildFrame(config, expected + i, &frame);
+        if ((frame.remote != 0U) && (frame.id == id) &&
+            (frame.extended == extended) && (frame.dlc == dlc))
+        {
+            return expected + i;
+        }
+    }
+    return expected;
 }
 
 /* ------------------------------------------------------------------------ */

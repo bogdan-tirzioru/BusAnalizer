@@ -28,7 +28,9 @@ typedef enum
     TRAFFIC_FRAME_CLASSIC = 0,
     TRAFFIC_FRAME_FD,          /* CAN FD without bit rate switch */
     TRAFFIC_FRAME_BRS,         /* CAN FD with bit rate switch    */
-    TRAFFIC_FRAME_MIX          /* classic, FD, FD+BRS in turn    */
+    TRAFFIC_FRAME_MIX,         /* FD bus: classic, FD, FD+BRS in turn;
+                                  classic bus: data, remote in turn */
+    TRAFFIC_FRAME_REMOTE       /* classic remote frame, carries no data */
 } TrafficFrameKind;
 
 typedef enum
@@ -37,6 +39,13 @@ typedef enum
     TRAFFIC_DATA_RANDOM,       /* pseudo random, repeatable     */
     TRAFFIC_DATA_FIXED         /* one byte value                */
 } TrafficData;
+
+typedef enum
+{
+    TRAFFIC_ESI_OFF = 0,
+    TRAFFIC_ESI_ON,            /* CAN FD frames marked "sender is error passive" */
+    TRAFFIC_ESI_MIX            /* without and with the mark in turn              */
+} TrafficEsi;
 
 typedef struct
 {
@@ -53,11 +62,18 @@ typedef struct
     uint8_t id_extended;
     uint32_t id_first;
     uint32_t id_last;
+    uint8_t id_mix;            /* each ID as 11-bit, then a 29-bit frame     */
+    uint32_t id_ext_first;     /* id_mix: 29-bit ID that belongs to id_first */
     uint8_t len_first;         /* index into the CAN FD length table */
     uint8_t len_last;
     TrafficFrameKind frame;
     TrafficData data;
     uint8_t data_byte;
+    TrafficEsi esi;
+
+    /* bus errors made on purpose: every n-th frame, 0 = never */
+    uint32_t disturb_every;
+    uint32_t disturb_total;    /* stop after this many, 0 = no limit */
 
     uint32_t count;            /* frames per run, 0 = no limit */
 } TrafficConfig;
@@ -68,8 +84,10 @@ typedef struct
     uint8_t extended;
     uint8_t fd;
     uint8_t brs;
-    uint8_t dlc;               /* 0..15 */
-    uint8_t length;            /* bytes */
+    uint8_t remote;
+    uint8_t esi;
+    uint8_t dlc;               /* 0..15; remote: the length asked for */
+    uint8_t length;            /* data bytes, 0 in a remote frame */
     uint8_t data[64];
 } TrafficFrame;
 
@@ -110,11 +128,23 @@ void Traffic_BuildFrame(const TrafficConfig *config,
                         uint32_t counter,
                         TrafficFrame *frame);
 
+/* Is frame number <counter> to be destroyed once on the bus? The controller
+ * then sends it again, so receivers still get every frame exactly once. */
+uint8_t Traffic_IsDisturbed(const TrafficConfig *config, uint32_t counter);
+
 /* Counter of a received frame. Frames shorter than 4 bytes carry only its low
  * bytes; the rest comes from the expected value. */
 uint32_t Traffic_CounterFromData(const uint8_t *data,
                                  uint32_t length,
                                  uint32_t expected);
+
+/* A remote frame has no data and so no counter: the first frame of the plan
+ * from <expected> on that looks the same, or <expected> when none does. */
+uint32_t Traffic_CounterFromRemote(const TrafficConfig *config,
+                                   uint32_t id,
+                                   uint8_t extended,
+                                   uint32_t dlc,
+                                   uint32_t expected);
 
 /* Longest payload of the plan in bytes. */
 uint32_t Traffic_MaxLength(const TrafficConfig *config);

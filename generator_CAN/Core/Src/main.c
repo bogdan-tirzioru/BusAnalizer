@@ -149,9 +149,11 @@ static void Generator_CAN_SetTxHeader(const TrafficFrame *frame)
   txHeader.Identifier = frame->id;
   txHeader.IdType = (frame->extended != 0U) ?
                     FDCAN_EXTENDED_ID : FDCAN_STANDARD_ID;
-  txHeader.TxFrameType = FDCAN_DATA_FRAME;
+  txHeader.TxFrameType = (frame->remote != 0U) ?
+                         FDCAN_REMOTE_FRAME : FDCAN_DATA_FRAME;
   txHeader.DataLength = frame->dlc; /* FDCAN_DLC_BYTES_x is the DLC code */
-  txHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+  txHeader.ErrorStateIndicator = (frame->esi != 0U) ?
+                                 FDCAN_ESI_PASSIVE : FDCAN_ESI_ACTIVE;
   txHeader.BitRateSwitch = (frame->brs != 0U) ?
                            FDCAN_BRS_ON : FDCAN_BRS_OFF;
   txHeader.FDFormat = (frame->fd != 0U) ?
@@ -331,6 +333,11 @@ static HAL_StatusTypeDef Generator_CAN_Configure(
     return HAL_ERROR;
   }
 
+  /* Clears the error counters too. Otherwise the errors of one test bring the
+   * next one closer to bus-off. Both controllers are set up again below. */
+  __HAL_RCC_FDCAN_FORCE_RESET();
+  __HAL_RCC_FDCAN_RELEASE_RESET();
+
   status = Generator_CAN_ConfigureHandle(&hfdcan1,
                                          can_fd,
                                          nominal_bitrate,
@@ -354,8 +361,8 @@ static HAL_StatusTypeDef Generator_CAN_Configure(
   if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan2,
                                    FDCAN_ACCEPT_IN_RX_FIFO0,
                                    FDCAN_ACCEPT_IN_RX_FIFO0,
-                                   FDCAN_REJECT_REMOTE,
-                                   FDCAN_REJECT_REMOTE) != HAL_OK)
+                                   FDCAN_FILTER_REMOTE,
+                                   FDCAN_FILTER_REMOTE) != HAL_OK)
   {
     Generator_CAN_SendText("CAN config failed: FDCAN2 filter\r\n");
     return HAL_ERROR;
@@ -477,11 +484,23 @@ static void Generator_CAN_ServiceRx(void)
 
     can_rx_count++;
 
-    /* A frame shorter than 4 bytes carries only the low counter bytes. */
-    received_length = (rxHeader.DataLength < 4U) ? rxHeader.DataLength : 4U;
-    counter = Traffic_CounterFromData(rxData,
-                                      received_length,
-                                      can_rx_expected_counter);
+    if (rxHeader.RxFrameType == FDCAN_REMOTE_FRAME)
+    {
+      counter = Traffic_CounterFromRemote(
+          config,
+          rxHeader.Identifier,
+          (rxHeader.IdType == FDCAN_EXTENDED_ID) ? 1U : 0U,
+          rxHeader.DataLength,
+          can_rx_expected_counter);
+    }
+    else
+    {
+      /* A frame shorter than 4 bytes carries only the low counter bytes. */
+      received_length = (rxHeader.DataLength < 4U) ? rxHeader.DataLength : 4U;
+      counter = Traffic_CounterFromData(rxData,
+                                        received_length,
+                                        can_rx_expected_counter);
+    }
 
     if (can_rx_have_counter == 0U)
     {
@@ -527,7 +546,12 @@ static void Generator_CAN_ServiceRx(void)
       bad = 1U;
     }
 
-    if ((rxHeader.RxFrameType != FDCAN_DATA_FRAME) ||
+    /* An unplanned error passive mark is no fault of the frame: FDCAN1 sets
+     * it by itself after many bus errors. */
+    if (((expected.esi != 0U) &&
+         (rxHeader.ErrorStateIndicator != FDCAN_ESI_PASSIVE)) ||
+        (rxHeader.RxFrameType != ((expected.remote != 0U) ?
+                                  FDCAN_REMOTE_FRAME : FDCAN_DATA_FRAME)) ||
         (rxHeader.FDFormat != ((expected.fd != 0U) ?
                                FDCAN_FD_CAN : FDCAN_CLASSIC_CAN)) ||
         (rxHeader.BitRateSwitch != ((expected.brs != 0U) ?
@@ -600,7 +624,7 @@ static void Generator_CAN_RecoverBusOff(void)
 /* One line when a "count <n>" run has finished. Test scripts wait for it. */
 static void Generator_CAN_ReportDone(void)
 {
-  char msg[160];
+  char msg[192];
 
   if (StressControl_TakeDoneEvent() == 0U)
   {
@@ -611,7 +635,7 @@ static void Generator_CAN_ReportDone(void)
 
   (void)snprintf(msg, sizeof(msg),
                  "GENDONE sent=%lu rx=%lu seqErr=%lu idErr=%lu dlcErr=%lu "
-                 "hdrErr=%lu payErr=%lu fifoLost=%lu\r\n",
+                 "hdrErr=%lu payErr=%lu fifoLost=%lu disturbed=%lu\r\n",
                  (unsigned long)can_tx_count,
                  (unsigned long)can_rx_count,
                  (unsigned long)can_rx_sequence_errors,
@@ -619,7 +643,8 @@ static void Generator_CAN_ReportDone(void)
                  (unsigned long)can_rx_dlc_errors,
                  (unsigned long)can_rx_header_errors,
                  (unsigned long)can_rx_payload_errors,
-                 (unsigned long)can_rx_fifo_lost_events);
+                 (unsigned long)can_rx_fifo_lost_events,
+                 (unsigned long)StressControl_GetDisturbed());
   Generator_CAN_SendText(msg);
 }
 /* USER CODE END 0 */
@@ -689,8 +714,8 @@ int main(void)
   if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan2,
                                    FDCAN_ACCEPT_IN_RX_FIFO0,
                                    FDCAN_ACCEPT_IN_RX_FIFO0,
-                                   FDCAN_REJECT_REMOTE,
-                                   FDCAN_REJECT_REMOTE) != HAL_OK)
+                                   FDCAN_FILTER_REMOTE,
+                                   FDCAN_FILTER_REMOTE) != HAL_OK)
   {
       Error_Handler();
   }

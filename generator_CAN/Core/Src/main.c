@@ -199,6 +199,8 @@ void Generator_CAN_ResetStatistics(void)
   StressControl_CounterRestarted();
 }
 
+extern uint8_t diag_old_timing;
+
 static HAL_StatusTypeDef Generator_CAN_ConfigureHandle(
     FDCAN_HandleTypeDef *hfdcan,
     uint8_t can_fd,
@@ -235,6 +237,13 @@ static HAL_StatusTypeDef Generator_CAN_ConfigureHandle(
     break;
   default:
     return HAL_ERROR;
+  }
+
+  if (diag_old_timing != 0U)
+  {
+    nominal_prescaler = 5000000UL / nominal_bitrate;
+    nominal_seg1 = 13U;
+    nominal_seg2 = 2U;
   }
 
   if (can_fd != 0U)
@@ -708,7 +717,7 @@ int main(void)
       "================================\r\n"
       " CAN / CAN FD traffic generator\r\n"
       "================================\r\n"
-      "Boot OK\r\n"
+      "Boot OK (diagnostic build: timing, shift, diag)\r\n"
       "CPU          : 400 MHz\r\n"
       "Default      : CAN FD+BRS 1 Mbit/s / 5 Mbit/s\r\n"
       "Pattern      : ID=100 counter + deterministic pattern\r\n"

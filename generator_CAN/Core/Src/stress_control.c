@@ -4,6 +4,7 @@
 #include "usb_console.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -395,9 +396,55 @@ static void StressControl_HandleTraffic(const char *command)
     StressControl_PrintTraffic();
 }
 
+uint8_t diag_old_timing = 0U;            /* used by main.c */
+static int32_t diag_shift_ns = 0;
+
+/* Diagnostic build only. Both settings stay until a reset; 'timing' counts
+ * from the next 'can' command. */
+static uint8_t StressControl_HandleDiag(const char *command)
+{
+    char msg[80];
+
+    if (strcmp(command, "timing old") == 0)
+    {
+        diag_old_timing = 1U;
+    }
+    else if (strcmp(command, "timing new") == 0)
+    {
+        diag_old_timing = 0U;
+    }
+    else if (strncmp(command, "shift ", 6U) == 0)
+    {
+        char *end;
+        long value = strtol(&command[6], &end, 10);
+
+        if ((*end != '\0') || (end == &command[6]) ||
+            (value < -4000) || (value > 4000))
+        {
+            return 0U;
+        }
+        diag_shift_ns = (int32_t)value;
+    }
+    else if (strcmp(command, "diag") != 0)
+    {
+        return 0U;
+    }
+
+    (void)snprintf(msg, sizeof(msg), "DIAG timing=%s shift=%ld ns\r\n",
+                   (diag_old_timing != 0U) ? "old" : "new",
+                   (long)diag_shift_ns);
+    StressControl_SendText(msg);
+    return 1U;
+}
+
 static void StressControl_HandleCommand(const char *command)
 {
     uint32_t percent;
+
+    if (StressControl_HandleDiag(command) != 0U)
+    {
+        return;
+    }
 
     if (StressControl_ParsePercent(command, &percent) != 0U)
     {
@@ -690,7 +737,8 @@ static HAL_StatusTypeDef StressControl_SendDisturbed(
                     hfdcan1.Init.NominalTimeSeg2);
     uint32_t offset = ((pTxHeader->IdType == FDCAN_EXTENDED_ID) ?
                        STRESS_CONTROL_DISTURB_EXT_BIT :
-                       STRESS_CONTROL_DISTURB_STD_BIT) * bit;
+                       STRESS_CONTROL_DISTURB_STD_BIT) * bit +
+                      (uint32_t)((diag_shift_ns * 2) / 5);   /* 400 MHz */
     uint32_t primask = __get_PRIMASK();
     uint32_t start;
     HAL_StatusTypeDef status;

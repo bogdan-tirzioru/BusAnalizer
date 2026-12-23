@@ -180,7 +180,8 @@ frame waits until the repeated one is through.
 Each hit adds 8 to the transmit error counter and each good frame takes 1 off.
 From `disturb 9` on the counter stays low. Closer hits first make the generator
 error passive, and `disturb 1` drives it bus-off after about 35 frames; it comes
-back by itself after 0.1 s and goes on with the same frame. Use this only on a
+back by itself after 0.1 s and goes on with the same frame. A `can ...` command
+clears the error counters, `stop` and `start` don't. Use this only on a
 test bus: it disturbs all nodes.
 
 Rules:

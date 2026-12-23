@@ -707,11 +707,19 @@ static HAL_StatusTypeDef StressControl_SendDisturbed(
             }
             GPIOB->MODER = (GPIOB->MODER & ~tx_mode_mask) | tx_mode_af;
 
-            /* Count only what FDCAN1 really saw as an error. */
-            if ((hfdcan1.Instance->ECR & FDCAN_ECR_CEL) != 0U)
+            /* Count only what FDCAN1 really saw as an error. The hit that
+             * takes it bus-off is not always in the error log (seen on the
+             * board), but shows as bus-off. */
+            start = DWT->CYCCNT;
+            do
             {
-                traffic_disturbed++;
-            }
+                if (((hfdcan1.Instance->ECR & FDCAN_ECR_CEL) != 0U) ||
+                    ((hfdcan1.Instance->PSR & FDCAN_PSR_BO) != 0U))
+                {
+                    traffic_disturbed++;
+                    break;
+                }
+            } while ((DWT->CYCCNT - start) < (STRESS_CONTROL_DISTURB_BITS * bit));
         }
     }
 

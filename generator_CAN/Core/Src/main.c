@@ -333,6 +333,11 @@ static HAL_StatusTypeDef Generator_CAN_Configure(
     return HAL_ERROR;
   }
 
+  /* Clears the error counters too. Otherwise the errors of one test bring the
+   * next one closer to bus-off. Both controllers are set up again below. */
+  __HAL_RCC_FDCAN_FORCE_RESET();
+  __HAL_RCC_FDCAN_RELEASE_RESET();
+
   status = Generator_CAN_ConfigureHandle(&hfdcan1,
                                          can_fd,
                                          nominal_bitrate,

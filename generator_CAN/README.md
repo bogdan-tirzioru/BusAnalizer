@@ -131,14 +131,14 @@ can status
 Example CAN FD output:
 
 ```text
-CAN STATUS mode=FD+BRS nominal=1000000 data=5000000 payload=64 N[brp=5 sjw=2 seg1=13 seg2=2] D[brp=1 sjw=3 seg1=12 seg2=3]
+CAN STATUS mode=FD+BRS nominal=1000000 data=5000000 payload=64 N[brp=1 sjw=10 seg1=69 seg2=10] D[brp=1 sjw=3 seg1=12 seg2=3]
 STRESS set=100% mode=MAX
 ```
 
 Example Classic CAN output:
 
 ```text
-CAN STATUS mode=CLASSIC nominal=500000 payload=8 N[brp=10 sjw=2 seg1=13 seg2=2]
+CAN STATUS mode=CLASSIC nominal=500000 payload=8 N[brp=1 sjw=20 seg1=139 seg2=20]
 STRESS set=100% mode=MAX
 ```
 
@@ -148,18 +148,22 @@ All profiles use the 80 MHz FDCAN kernel clock.
 
 | Mode | Nominal bitrate | Nominal timing | Data bitrate | Data timing |
 | --- | ---: | --- | ---: | --- |
-| Classic | 500 kbit/s | BRP=10, SJW=2, SEG1=13, SEG2=2 | - | - |
-| Classic | 1 Mbit/s | BRP=5, SJW=2, SEG1=13, SEG2=2 | - | - |
-| FD+BRS | 500 kbit/s | BRP=10, SJW=2, SEG1=13, SEG2=2 | 2 Mbit/s | BRP=2, SJW=4, SEG1=15, SEG2=4 |
-| FD+BRS | 500 kbit/s | BRP=10, SJW=2, SEG1=13, SEG2=2 | 5 Mbit/s | BRP=1, SJW=3, SEG1=12, SEG2=3 |
-| FD+BRS | 1 Mbit/s | BRP=5, SJW=2, SEG1=13, SEG2=2 | 2 Mbit/s | BRP=2, SJW=4, SEG1=15, SEG2=4 |
-| FD+BRS | 1 Mbit/s | BRP=5, SJW=2, SEG1=13, SEG2=2 | 5 Mbit/s | BRP=1, SJW=3, SEG1=12, SEG2=3 |
-| Classic | 125 / 250 kbit/s | BRP=40 / 20, SJW=2, SEG1=13, SEG2=2 | - | - |
-| FD+BRS | 125 / 250 kbit/s | BRP=40 / 20, SJW=2, SEG1=13, SEG2=2 | 1 / 2 / 4 / 5 Mbit/s | as for 1 Mbit/s nominal |
+| Classic | 500 kbit/s | BRP=1, SJW=20, SEG1=139, SEG2=20 | - | - |
+| Classic | 1 Mbit/s | BRP=1, SJW=10, SEG1=69, SEG2=10 | - | - |
+| FD+BRS | 500 kbit/s | BRP=1, SJW=20, SEG1=139, SEG2=20 | 2 Mbit/s | BRP=2, SJW=4, SEG1=15, SEG2=4 |
+| FD+BRS | 500 kbit/s | BRP=1, SJW=20, SEG1=139, SEG2=20 | 5 Mbit/s | BRP=1, SJW=3, SEG1=12, SEG2=3 |
+| FD+BRS | 1 Mbit/s | BRP=1, SJW=10, SEG1=69, SEG2=10 | 2 Mbit/s | BRP=2, SJW=4, SEG1=15, SEG2=4 |
+| FD+BRS | 1 Mbit/s | BRP=1, SJW=10, SEG1=69, SEG2=10 | 5 Mbit/s | BRP=1, SJW=3, SEG1=12, SEG2=3 |
+| Classic | 125 / 250 kbit/s | BRP=4 / 2, SJW=20, SEG1=139, SEG2=20 | - | - |
+| FD+BRS | 125 / 250 kbit/s | BRP=4 / 2, SJW=20, SEG1=139, SEG2=20 | 1 / 2 / 4 / 5 Mbit/s | as for 1 Mbit/s nominal |
 | FD+BRS | any above | as above | 1 Mbit/s | BRP=4, SJW=4, SEG1=15, SEG2=4, no TDC |
 | FD+BRS | any above | as above | 4 Mbit/s | BRP=1, SJW=4, SEG1=15, SEG2=4 |
 
 Nominal sample point is 87.5% for all profiles.
+
+The nominal prescaler is kept small on purpose. With the earlier value of 40 at
+125 kbit/s, FDCAN2 could read the fast data bits in the wrong place, and the
+generator went bus-off at 125 kbit/s / 4 Mbit/s.
 
 Data sample points are:
 

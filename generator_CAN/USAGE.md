@@ -246,6 +246,9 @@ and shows the same output. Any baud rate setting works.
 minicom -D /dev/serial/by-id/usb-BusAnalizer_BusAnalizer_CAN_generator_*-if00
 ```
 
+On Windows 10 and 11 it is a COM port, without installing a driver. Firmware from
+before 2026-12-26 doesn't work there: the COM port shows code 10.
+
 The same connector powers the board. USB 5 V and pin 1 of SV1 are one net, so
 do not feed 5 V from the UART adapter while USB is connected.
 

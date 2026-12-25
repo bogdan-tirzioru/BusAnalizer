@@ -162,6 +162,28 @@ static void Generator_CAN_SetTxHeader(const TrafficFrame *frame)
   txHeader.MessageMarker = 0U;
 }
 
+/* Send one frame of the emulated ECU. */
+HAL_StatusTypeDef Generator_CAN_Send(const TrafficFrame *frame)
+{
+  Generator_CAN_SetTxHeader(frame);
+  return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &txHeader, frame->data);
+}
+
+uint32_t Generator_CAN_GetFifoLost(void)
+{
+  return can_rx_fifo_lost_events;
+}
+
+/* Both controllers leave the bus at once, like an ECU that loses its supply:
+ * a frame on its way is cut off, nothing is acknowledged. */
+HAL_StatusTypeDef Generator_CAN_SwitchOff(void)
+{
+  HAL_StatusTypeDef status1 = HAL_FDCAN_Stop(&hfdcan1);
+  HAL_StatusTypeDef status2 = HAL_FDCAN_Stop(&hfdcan2);
+
+  return ((status1 == HAL_OK) && (status2 == HAL_OK)) ? HAL_OK : HAL_ERROR;
+}
+
 void Generator_CAN_ResetStatistics(void)
 {
   uint32_t i;
@@ -334,13 +356,15 @@ static HAL_StatusTypeDef Generator_CAN_Configure(
   HAL_StatusTypeDef status;
 
   /* Stop the transmitter first so CAN2 is still available to ACK it. */
-  if (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK)
+  if ((hfdcan1.State == HAL_FDCAN_STATE_BUSY) &&
+      (HAL_FDCAN_Stop(&hfdcan1) != HAL_OK))
   {
     Generator_CAN_SendText("CAN config failed: cannot stop FDCAN1\r\n");
     return HAL_ERROR;
   }
 
-  if (HAL_FDCAN_Stop(&hfdcan2) != HAL_OK)
+  if ((hfdcan2.State == HAL_FDCAN_STATE_BUSY) &&
+      (HAL_FDCAN_Stop(&hfdcan2) != HAL_OK))
   {
     Generator_CAN_SendText("CAN config failed: cannot stop FDCAN2\r\n");
     return HAL_ERROR;
@@ -455,7 +479,31 @@ HAL_StatusTypeDef Generator_CAN_Drain(void)
   return HAL_OK;
 }
 
-/* Receive and validate everything in the FDCAN2 FIFO. */
+static void Generator_CAN_PassToEcu(const FDCAN_RxHeaderTypeDef *header,
+                                    const uint8_t *data)
+{
+  TrafficFrame frame = {0};
+
+  frame.id = header->Identifier;
+  frame.extended = (header->IdType == FDCAN_EXTENDED_ID) ? 1U : 0U;
+  frame.remote = (header->RxFrameType == FDCAN_REMOTE_FRAME) ? 1U : 0U;
+  frame.fd = (header->FDFormat == FDCAN_FD_CAN) ? 1U : 0U;
+  frame.brs = (header->BitRateSwitch == FDCAN_BRS_ON) ? 1U : 0U;
+  frame.dlc = (uint8_t)header->DataLength;
+  if (frame.remote == 0U)
+  {
+    frame.length = (uint8_t)Traffic_DlcToLength(frame.dlc);
+    if ((frame.fd == 0U) && (frame.length > 8U))
+    {
+      frame.length = 8U;
+    }
+    memcpy(frame.data, data, frame.length);
+  }
+  StressControl_EcuOnFrame(&frame);
+}
+
+/* Receive everything in the FDCAN2 FIFO: for the emulated ECU, or to validate
+ * the traffic of the generator. */
 static void Generator_CAN_ServiceRx(void)
 {
   const TrafficConfig *config = StressControl_GetConfig();
@@ -496,6 +544,12 @@ static void Generator_CAN_ServiceRx(void)
     }
 
     can_rx_count++;
+
+    if (StressControl_EcuActive() != 0U)
+    {
+      Generator_CAN_PassToEcu(&rxHeader, rxData);
+      continue;
+    }
 
     if (rxHeader.RxFrameType == FDCAN_REMOTE_FRAME)
     {
@@ -603,7 +657,8 @@ static void Generator_CAN_RecoverBusOff(void)
   uint8_t off2 = ((hfdcan2.Instance->CCCR & FDCAN_CCCR_INIT) != 0U) ? 1U : 0U;
   char msg[96];
 
-  if ((off1 == 0U) && (off2 == 0U))
+  if (((off1 == 0U) && (off2 == 0U)) ||
+      (StressControl_EcuSwitchedOff() != 0U))
   {
     can_busoff_active = 0U;
     return;
@@ -795,6 +850,7 @@ int main(void)
       }
 
       Generator_CAN_ServiceRx();
+      StressControl_EcuPoll();
       Generator_CAN_RecoverBusOff();
       Generator_CAN_ReportDone();
 
@@ -853,6 +909,12 @@ int main(void)
                             (uint8_t *)status_msg,
                             status_len,
                             HAL_MAX_DELAY);
+
+          if (StressControl_EcuActive() != 0U)
+          {
+              StressControl_EcuPrintStatus();
+              continue;
+          }
 
           char check_msg[320];
 

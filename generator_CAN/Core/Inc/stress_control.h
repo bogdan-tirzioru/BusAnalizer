@@ -39,6 +39,16 @@ void StressControl_CounterRestarted(void);
 /* Call after a new bus mode was applied: back to the default frame plan. */
 void StressControl_BusConfigured(uint8_t can_fd);
 
+/* Emulated ECU ("ecu ..." commands, ecu.h). While it is active the generator
+ * is stopped, and FDCAN2 receives for the ECU instead of the validator. */
+uint8_t StressControl_EcuActive(void);
+/* Off the bus because of "ecu restart". */
+uint8_t StressControl_EcuSwitchedOff(void);
+void StressControl_EcuOnFrame(const TrafficFrame *frame);
+/* Send what is due. Call often from the main loop. */
+void StressControl_EcuPoll(void);
+void StressControl_EcuPrintStatus(void);
+
 /* True once per run, when "count" frames were sent and the bus has been idle
  * for a moment, so FDCAN2 has received the last one. */
 uint8_t StressControl_TakeDoneEvent(void);

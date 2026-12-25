@@ -406,6 +406,76 @@ ip -details -statistics link show can0
 
 For dual-channel qualification, run the same validation independently for `can1`.
 
+## Emulated ECU
+
+Instead of a traffic source, the board can be an ECU: it sends messages in
+cycles, reacts to received signals and answers a request after a set time. What
+it does is a table of commands, so another ECU needs no new firmware. Tests
+normally load it from a DBC or ARXML file with the Python package of
+BusAnalizerII (`ba2.EmulatedEcu`). By hand, an engine that answers each `0x100`
+with `0x200` after 5 ms looks like this:
+
+```text
+stop
+can fd 1m 2m
+ecu clear
+ecu msg 0 200 classic 00000000            message 0: ID 0x200, 4 bytes
+ecu copy 100 0|16@1+ 0 8|16@1+            speed: copied from the request
+ecu set 100 0|16@1+ > 0 0 0|2@1+ 2        state 2 when the speed is above 0
+ecu set 100 0|16@1+ = 0 0 0|2@1+ 0        state 0 when it is 0
+ecu answer 100 0 5ms                      send message 0 after 5 ms
+ecu msg 1 18ff0001 brs 0000000000000000   message 1, CAN FD, 29-bit ID
+ecu counter 1 7|16@0+                     counts its messages
+ecu cycle 1 100ms                         sent every 100 ms
+ecu start
+```
+
+```text
+ecu clear                       empty table (only while the ECU is stopped)
+ecu msg <n> <id> <type> <data>  message 0..15. ID in hex, above 7ff or with an x
+                                at the end 29-bit. classic, fd or brs. Data in
+                                hex, - for none. Again with the same n: new data
+ecu cycle <n> <time>|off        send it in cycles, 1ms to 60s
+ecu counter <n> <signal>|off    a signal that goes up by 1 with each message
+ecu copy <id> <signal> <n> <signal>
+                                when <id> arrives, copy a raw value to message n
+ecu set <id> <signal> <op> <value> <n> <signal> <value>
+                                when <id> arrives and the signal fits, set a raw
+                                value in message n. <op>: = != < <= > >=
+ecu answer <id> <n> <time> [<signal> <op> <value>]
+                                when <id> arrives [and fits], send message n
+                                after this time, 0us to 60s
+ecu start | stop                start always begins with the data of the table
+ecu status                      counters, also printed once per second
+```
+
+Faults, to prove that a test fails when the ECU is faulty:
+
+```text
+ecu fault <n> missing [<times>]                 not sent
+ecu fault <n> late <time> [<times>]             sent this much later
+ecu fault <n> wrong <signal> <value> [<times>]  a wrong raw value
+ecu fault <n> off
+ecu restart <time>              off the bus for this time, then a new start
+```
+
+- A signal is written as in a DBC file: `<start>|<bits>@<1 Intel, 0 Motorola><+ or ->`.
+  Values are raw and decimal.
+- Up to 32 `copy`, `set` and `answer` lines. They run in the order they were
+  entered, so an answer carries what the lines before it have set.
+- The time of an answer runs from the end of the request. Expect up to a few
+  tenths of a millisecond more while the console prints.
+- Every command gets one line that begins with `ECU OK` or `ECU invalid`.
+- The ECU and the generator never send at the same time. `ecu start` stops the
+  generator. Every command that sets up or starts the generator (`can ...`,
+  `stop`, `0`, `rate` and so on) ends the ECU. So choose the bit rate first. The
+  table is kept until `ecu clear` or the next reset.
+- `ecu restart` cuts off a frame that is just being sent, as an ECU does that
+  loses its supply. Until it is back, this board acknowledges nothing.
+- In the status line, `onBus` counts the ECU's own messages seen by FDCAN2. It
+  is `sent` or slightly less when all is well, and more when another node uses
+  the same IDs.
+
 ## Quick command reference
 
 ```text
@@ -423,4 +493,6 @@ can fd 1m 5m            FD+BRS, 1M / 5M, 64-byte payload
 0                       pause
 1..99                   rate-limited stress
 100                     maximum possible rate
+
+ecu ...                 emulated ECU instead of the generator, see above
 ```

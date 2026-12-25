@@ -1,7 +1,10 @@
 # Ready-to-flash firmware
 
 `generator_CAN.hex` is built from commit ac40be6 (Debug settings, `-O0`,
-arm-none-eabi-gcc from Ubuntu, not CubeIDE). Not confirmed on the board yet.
+arm-none-eabi-gcc from Ubuntu, not CubeIDE). Confirmed
+on the board with BusAnalizerII on Windows, 2026-12-26: the generator suites smoke,
+load and bitrates, and the emulated ECU at four bit rates, three runs without a
+failure. Not covered: the UART console, and other suites with this version.
 
 sha256: `c799026d2a81567df24ab5ccaf027ca80ceb132fe41ffba26228e45e1bf05877`
 

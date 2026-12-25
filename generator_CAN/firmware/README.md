@@ -1,9 +1,9 @@
 # Ready-to-flash firmware
 
-`generator_CAN.hex` is built from commit eaff960 (Debug settings, `-O0`,
+`generator_CAN.hex` is built from commit ac40be6 (Debug settings, `-O0`,
 arm-none-eabi-gcc from Ubuntu, not CubeIDE). Not confirmed on the board yet.
 
-sha256: `429104d50cf70b8a9a00d0543f8c4b989e979f5504e5021531ae3e2c131d7e8c`
+sha256: `c799026d2a81567df24ab5ccaf027ca80ceb132fe41ffba26228e45e1bf05877`
 
 Flash it with a J-Link on connector X1 (an ST-Link V2 works too, with
 STM32CubeProgrammer):

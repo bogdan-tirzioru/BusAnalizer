@@ -1,6 +1,6 @@
 # Ready-to-flash firmware
 
-`generator_CAN.hex` is built from commit 2f59386 (Debug settings, `-O0`,
+`generator_CAN.hex` is built from commit eaff960 (Debug settings, `-O0`,
 arm-none-eabi-gcc from Ubuntu, not CubeIDE). Not confirmed on the board yet.
 
 sha256: `429104d50cf70b8a9a00d0543f8c4b989e979f5504e5021531ae3e2c131d7e8c`

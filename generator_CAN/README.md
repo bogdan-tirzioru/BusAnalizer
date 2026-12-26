@@ -268,6 +268,19 @@ gcc -Wall -Wextra -Werror -I../Core/Inc -o /tmp/test_traffic \
     test_traffic.c ../Core/Src/traffic.c && /tmp/test_traffic
 ```
 
+## Emulated ECU
+
+With `ecu ...` commands the board is an ECU instead of a traffic source: cyclic
+messages, reactions to received signals, answers after a set time, and faults on
+command. The commands are in [`USAGE.md`](USAGE.md#emulated-ecu). The rules are in
+`Core/Src/ecu.c`, also without HAL calls:
+
+```bash
+cd tests
+gcc -Wall -Wextra -Werror -I../Core/Inc -o /tmp/test_ecu \
+    test_ecu.c ../Core/Src/ecu.c ../Core/Src/traffic.c && /tmp/test_ecu
+```
+
 ## Runtime mode switching
 
 The generator can switch modes without a reset.

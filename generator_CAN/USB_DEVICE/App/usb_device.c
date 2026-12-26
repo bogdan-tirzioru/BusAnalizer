@@ -27,6 +27,7 @@
 #include "usbd_cdc_if.h"
 
 /* USER CODE BEGIN Includes */
+#include "usbd_cdc_windows.h"
 
 /* USER CODE END Includes */
 
@@ -64,6 +65,7 @@ USBD_HandleTypeDef hUsbDeviceHS;
 void MX_USB_DEVICE_Init(void)
 {
   /* USER CODE BEGIN USB_DEVICE_Init_PreTreatment */
+  USBD_CDC_WindowsFix();
 
   /* USER CODE END USB_DEVICE_Init_PreTreatment */
 

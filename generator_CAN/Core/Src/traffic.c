@@ -39,6 +39,26 @@ static const char usage_esi[]   = "esi off|on|mix (CAN FD bus only)";
 static const char usage_disturb[] = "disturb <every n-th frame> [<how many>], disturb shift <0..1000 ns> or disturb off";
 static const char usage_data[]  = "data count|random|<hex byte>";
 
+uint32_t Traffic_DlcToLength(uint32_t dlc)
+{
+    return dlc_to_length[dlc & 15U];
+}
+
+uint8_t Traffic_LengthToDlc(uint32_t length, uint8_t *dlc)
+{
+    uint8_t i;
+
+    for (i = 0U; i < 16U; i++)
+    {
+        if (dlc_to_length[i] == length)
+        {
+            *dlc = i;
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Parsing                                                                  */
 /* ------------------------------------------------------------------------ */
@@ -139,8 +159,7 @@ static uint8_t Traffic_ParseNumber(const char *text,
     return ((end != NULL) && (*end == '\0')) ? 1U : 0U;
 }
 
-/* 500us, 20ms, 1s. The unit is required. */
-static uint8_t Traffic_ParseTime(const char *text, uint32_t *us)
+uint8_t Traffic_ParseTime(const char *text, uint32_t *us)
 {
     uint32_t value;
     uint32_t scale;

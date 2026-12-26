@@ -1,5 +1,6 @@
 #include "stm32h7xx_hal.h"
 #include "console.h"
+#include "ecu.h"
 #include "traffic.h"
 #include "usb_console.h"
 
@@ -20,8 +21,11 @@ extern HAL_StatusTypeDef Generator_CAN_Drain(void);
 extern HAL_StatusTypeDef Generator_CAN_Reinit(void);
 extern void Generator_CAN_ResetStatistics(void);
 extern void Generator_CAN_PrintStatus(void);
+extern HAL_StatusTypeDef Generator_CAN_SwitchOff(void);
+extern HAL_StatusTypeDef Generator_CAN_Send(const TrafficFrame *frame);
+extern uint32_t Generator_CAN_GetFifoLost(void);
 
-#define STRESS_CONTROL_COMMAND_SIZE     48U
+#define STRESS_CONTROL_COMMAND_SIZE     192U  /* ecu msg with 64 data bytes */
 #define STRESS_CONTROL_UART_RING_SIZE   512U   /* power of two */
 /* disturb: pulse position (bits after the start of the frame) and length */
 #define STRESS_CONTROL_DISTURB_STD_BIT    18U
@@ -44,6 +48,8 @@ static uint32_t traffic_sent = 0U;          /* frames queued in this run */
 static uint8_t traffic_done_reported = 1U;
 static uint64_t traffic_done_ns = 0U;
 static uint32_t traffic_disturbed = 0U;   /* frames destroyed on purpose */
+
+static Ecu ecu;
 
 static CommandLine uart_line;
 static CommandLine usb_line;
@@ -169,6 +175,9 @@ static void StressControl_PrintHelp(void)
         "  disturb shift <ns>         start the error later, 0..1000\r\n"
         "  data count|random|<hex byte>\r\n"
         " defaults                    settings after reset\r\n"
+        " Emulated ECU instead of the generator, see USAGE.md\r\n"
+        "  ecu clear|msg|cycle|counter|copy|set|answer\r\n"
+        "  ecu start|stop|restart|fault|status\r\n"
         "Times: 500us 20ms 1s\r\n");
 }
 
@@ -194,6 +203,133 @@ static HAL_StatusTypeDef StressControl_RestartCounter(void)
     }
     Generator_CAN_ResetStatistics();
     return status;
+}
+
+/* ---- emulated ECU ---- */
+
+uint8_t StressControl_EcuActive(void)
+{
+    return (ecu.state != ECU_OFF) ? 1U : 0U;
+}
+
+uint8_t StressControl_EcuSwitchedOff(void)
+{
+    return (ecu.state == ECU_RESTARTING) ? 1U : 0U;
+}
+
+void StressControl_EcuOnFrame(const TrafficFrame *frame)
+{
+    Ecu_OnFrame(&ecu, frame, StressControl_NowNs());
+}
+
+void StressControl_EcuPrintStatus(void)
+{
+    char msg[CONSOLE_MAX_MESSAGE];
+
+    if (Ecu_Describe(&ecu, Generator_CAN_GetFifoLost(), msg, sizeof(msg)) > 0)
+    {
+        StressControl_SendText(msg);
+    }
+}
+
+/* Back to the generator, which stays stopped. The table is kept. Every command
+ * that sets up or starts the generator calls this first. */
+static void StressControl_EcuLeave(void)
+{
+    if (ecu.state == ECU_OFF)
+    {
+        return;
+    }
+
+    if ((ecu.state == ECU_RESTARTING) || (Generator_CAN_Drain() != HAL_OK))
+    {
+        if (Generator_CAN_Reinit() != HAL_OK)
+        {
+            StressControl_SendText("CAN command failed\r\n");
+        }
+    }
+    Ecu_Stop(&ecu);
+    Generator_CAN_ResetStatistics();
+}
+
+static void StressControl_EcuEnter(void)
+{
+    StressControl_EcuLeave();
+    traffic_state = TRAFFIC_STOPPED;
+    if (StressControl_RestartCounter() != HAL_OK)
+    {
+        StressControl_SendText("CAN command failed\r\n");
+    }
+    Ecu_Start(&ecu, StressControl_NowNs());
+}
+
+static void StressControl_HandleEcu(const char *command)
+{
+    const char *error;
+    uint32_t off_us = 0U;
+
+    switch (Ecu_Parse(&ecu, command, traffic_config.bus_fd,
+                      StressControl_NowNs(), &off_us, &error))
+    {
+    case ECU_CMD_INVALID:
+        StressControl_SendText("ECU invalid: ");
+        StressControl_SendText(error);
+        StressControl_SendText("\r\n");
+        return;
+
+    case ECU_CMD_STATUS:
+        StressControl_EcuPrintStatus();
+        break;
+
+    case ECU_CMD_START:
+        StressControl_EcuEnter();
+        break;
+
+    case ECU_CMD_STOP:
+        StressControl_EcuLeave();
+        break;
+
+    case ECU_CMD_RESTART:
+        if (Generator_CAN_SwitchOff() != HAL_OK)
+        {
+            StressControl_SendText("ECU invalid: cannot stop CAN\r\n");
+            return;
+        }
+        Ecu_SwitchOff(&ecu, StressControl_NowNs(), off_us);
+        break;
+
+    default:
+        break;
+    }
+
+    /* Exactly one line that begins with "ECU OK" or "ECU invalid" per command. */
+    StressControl_SendText("ECU OK\r\n");
+}
+
+void StressControl_EcuPoll(void)
+{
+    TrafficFrame frame;
+
+    if (Ecu_RestartDue(&ecu, StressControl_NowNs()) != 0U)
+    {
+        if (Generator_CAN_Reinit() != HAL_OK)
+        {
+            StressControl_SendText("CAN command failed\r\n");
+        }
+        Ecu_Start(&ecu, StressControl_NowNs());
+    }
+
+    Ecu_Poll(&ecu, StressControl_NowNs());
+
+    while ((HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) != 0U) &&
+           (Ecu_NextFrame(&ecu, StressControl_NowNs(), &frame) != 0U))
+    {
+        if (Generator_CAN_Send(&frame) != HAL_OK)
+        {
+            ecu.statistics.sent--;
+            ecu.statistics.dropped++;
+        }
+    }
 }
 
 static uint8_t StressControl_ParsePercent(const char *text, uint32_t *value)
@@ -338,6 +474,7 @@ static uint8_t StressControl_HandleCan(const char *command)
         return 0U;
     }
 
+    StressControl_EcuLeave();
     StressControl_ApplyCan(can_fd, nominal, data);
     return 1U;
 }
@@ -346,8 +483,14 @@ static void StressControl_HandleTraffic(const char *command)
 {
     TrafficConfig next = traffic_config;
     const char *usage;
+    TrafficCommand kind = Traffic_Parse(command, &next, &usage);
 
-    switch (Traffic_Parse(command, &next, &usage))
+    if ((kind != TRAFFIC_CMD_UNKNOWN) && (kind != TRAFFIC_CMD_INVALID))
+    {
+        StressControl_EcuLeave();
+    }
+
+    switch (kind)
     {
     case TRAFFIC_CMD_PACE:
         traffic_config = next;
@@ -400,8 +543,13 @@ static void StressControl_HandleCommand(const char *command)
 {
     uint32_t percent;
 
-    if (StressControl_ParsePercent(command, &percent) != 0U)
+    if ((strcmp(command, "ecu") == 0) || (strncmp(command, "ecu ", 4U) == 0))
     {
+        StressControl_HandleEcu(command);
+    }
+    else if (StressControl_ParsePercent(command, &percent) != 0U)
+    {
+        StressControl_EcuLeave();
         StressControl_SetLevel(percent);
     }
     else if (strcmp(command, "can status") == 0)
@@ -412,6 +560,7 @@ static void StressControl_HandleCommand(const char *command)
     }
     else if (strcmp(command, "defaults") == 0)
     {
+        StressControl_EcuLeave();
         Traffic_DefaultPace(&traffic_config);
         traffic_state = TRAFFIC_RUNNING;
         StressControl_ApplyCan(1U, 1000000U, 5000000U);

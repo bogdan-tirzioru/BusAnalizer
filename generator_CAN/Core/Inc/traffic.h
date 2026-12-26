@@ -147,6 +147,13 @@ uint32_t Traffic_CounterFromRemote(const TrafficConfig *config,
                                    uint32_t dlc,
                                    uint32_t expected);
 
+/* CAN FD lengths: DLC code 0..15 and bytes. False: no frame has this length. */
+uint32_t Traffic_DlcToLength(uint32_t dlc);
+uint8_t Traffic_LengthToDlc(uint32_t length, uint8_t *dlc);
+
+/* 500us, 20ms, 1s, up to 60s. The unit is required. */
+uint8_t Traffic_ParseTime(const char *text, uint32_t *us);
+
 /* Longest payload of the plan in bytes. */
 uint32_t Traffic_MaxLength(const TrafficConfig *config);
 uint32_t Traffic_StressFps(uint32_t percent);

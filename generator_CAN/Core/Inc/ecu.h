@@ -1,6 +1,7 @@
 #ifndef ECU_H
 #define ECU_H
 
+#include "diag.h"
 #include "traffic.h"
 
 #include <stddef.h>
@@ -125,6 +126,7 @@ typedef struct
     EcuRule rules[ECU_RULES];
     EcuPending pending[ECU_PENDING];
     EcuStatistics statistics;
+    Diag diag;                 /* "ecu diag ..." */
 } Ecu;
 
 typedef enum

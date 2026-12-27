@@ -2,7 +2,7 @@
  * PC test of Core/Src/ecu.c (no board needed):
  *
  *   gcc -Wall -Wextra -Werror -I../Core/Inc -o /tmp/test_ecu \
- *       test_ecu.c ../Core/Src/ecu.c ../Core/Src/traffic.c && /tmp/test_ecu
+ *       test_ecu.c ../Core/Src/ecu.c ../Core/Src/diag.c ../Core/Src/traffic.c && /tmp/test_ecu
  */
 #include "ecu.h"
 

@@ -462,6 +462,38 @@ ecu fault <n> off
 ecu restart <time>              off the bus for this time, then a new start
 ```
 
+Diagnostics (UDS on ISO-TP) and variables (XCP), for tests with a tester instead
+of signals. They work alone or next to the messages above:
+
+```text
+ecu diag ids <request> <answer> classic|fd|brs
+                                the two IDs as the tester sees them. Begins with
+                                no data, no fault codes and empty memory
+ecu diag xcp <request> <answer> variables over XCP, in the same kind of frames
+ecu diag data <number> <data> [writable]
+                                data identifier (22, 2E), up to 16 with 64 bytes
+ecu diag code <code> <status>   fault code (19, 14), up to 32. Status 09 = active
+                                and confirmed
+ecu diag mem <address> <data>   memory, up to 64 bytes a line
+ecu diag fault <service> refuse <code> [<times>]    answers with this error
+ecu diag fault <service> silent [<times>]           does not answer
+ecu diag fault <service> late <time> [<times>]      asks for time (78), then answers
+ecu diag fault <service> slow <time> [<times>]      the same without asking
+ecu diag fault off              no more of these
+ecu diag ids|xcp|data ...|code ... off
+```
+
+- Everything is in hex except the number of times and the time. Data and fault
+  codes that the tester writes or clears stay as they are until `ecu diag ids`.
+- Services: 10, 11 (100 ms silent), 14, 19 01/02/0A, 22, 23, 27, 28, 2E, 31, 34,
+  36, 37, 3E, 85. The longest message is 4095 bytes. No functional requests.
+- The key for 27 and for XCP is the seed with each byte XOR 5A.
+- Memory: 1 KB at 20000000, 16 KB at 08000000. It is only pretended: an update
+  (erase FF00, 34, 36, 37, check 0202 with CRC-32) never touches the firmware of
+  this board.
+- XCP: reading and writing by polling, calibration page, seed and key. No DAQ.
+- `ecu status` shows `requests`, `updates` (complete ones) and the `session`.
+
 - A signal is written as in a DBC file: `<start>|<bits>@<1 Intel, 0 Motorola><+ or ->`.
   Values are raw and decimal.
 - Up to 32 `copy`, `set` and `answer` lines. They run in the order they were

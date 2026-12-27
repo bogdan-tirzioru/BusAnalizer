@@ -176,7 +176,7 @@ static void StressControl_PrintHelp(void)
         "  data count|random|<hex byte>\r\n"
         " defaults                    settings after reset\r\n"
         " Emulated ECU instead of the generator, see USAGE.md\r\n"
-        "  ecu clear|msg|cycle|counter|copy|set|answer\r\n"
+        "  ecu clear|msg|cycle|counter|copy|set|answer|diag\r\n"
         "  ecu start|stop|restart|fault|status\r\n"
         "Times: 500us 20ms 1s\r\n");
 }

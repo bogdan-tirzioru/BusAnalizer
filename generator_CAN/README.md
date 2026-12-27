@@ -278,7 +278,16 @@ command. The commands are in [`USAGE.md`](USAGE.md#emulated-ecu). The rules are 
 ```bash
 cd tests
 gcc -Wall -Wextra -Werror -I../Core/Inc -o /tmp/test_ecu \
-    test_ecu.c ../Core/Src/ecu.c ../Core/Src/traffic.c && /tmp/test_ecu
+    test_ecu.c ../Core/Src/ecu.c ../Core/Src/diag.c ../Core/Src/traffic.c && /tmp/test_ecu
+```
+
+It also answers diagnostics (UDS) and gives variables over XCP, with an update
+into pretended memory. That part is `Core/Src/diag.c`:
+
+```bash
+cd tests
+gcc -Wall -Wextra -Werror -I../Core/Inc -o /tmp/test_diag test_diag.c \
+    ../Core/Src/diag.c ../Core/Src/ecu.c ../Core/Src/traffic.c && /tmp/test_diag
 ```
 
 ## Runtime mode switching

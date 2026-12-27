@@ -1,10 +1,10 @@
 # Ready-to-flash firmware
 
 `generator_CAN.hex` is built from commit ecd4d08 (Debug settings, `-O0`,
-arm-none-eabi-gcc from Ubuntu, not CubeIDE). Not run on the board yet: this
-version adds `ecu diag ...`. The version before it (commit ac40be6, in the
-history of this file) passed on the board with BusAnalizerII on Windows,
-2026-12-26: the generator suites smoke, load and bitrates, and the emulated ECU.
+arm-none-eabi-gcc from Ubuntu, not CubeIDE). It adds
+`ecu diag ...`. Passed on the board with BusAnalizerII on Linux, 2026-12-27: the
+generator suite smoke, the emulated ECU, its diagnostics, update and variables.
+On Windows this version has not run yet.
 
 sha256: `479b4e41b974292371dfe6b4ec6ad0a7538128a93196676da6548ee0e8fca459`
 

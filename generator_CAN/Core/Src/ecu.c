@@ -21,7 +21,7 @@ static const char error_fd[] = "a CAN FD message needs 'can fd ...' first";
 static const char error_running[] = "the ECU is not running";
 
 static const char usage_ecu[] =
-    "ecu clear|msg|cycle|counter|copy|set|answer|start|stop|restart|fault|status";
+    "ecu clear|msg|cycle|counter|copy|set|answer|diag|start|stop|restart|fault|status";
 static const char usage_msg[] = "ecu msg <0..15> <hex id> classic|fd|brs <hex data or ->";
 static const char usage_cycle[] = "ecu cycle <msg> <time, 1ms or more>|off";
 static const char usage_counter[] = "ecu counter <msg> <signal>|off";
@@ -647,7 +647,11 @@ static const char *Ecu_CheckStart(const Ecu *ecu, uint8_t bus_fd)
             return error_fd;
         }
     }
-    return (used != 0U) ? NULL : error_message;
+    if ((ecu->diag.enabled != 0U) && (ecu->diag.fd != 0U) && (bus_fd == 0U))
+    {
+        return error_fd;
+    }
+    return ((used != 0U) || (ecu->diag.enabled != 0U)) ? NULL : error_message;
 }
 
 EcuCommand Ecu_Parse(Ecu *ecu, const char *line, uint8_t bus_fd, uint64_t now_ns,
@@ -699,6 +703,10 @@ EcuCommand Ecu_Parse(Ecu *ecu, const char *line, uint8_t bus_fd, uint64_t now_ns
     else if (strcmp(tokens[1], "fault") == 0)
     {
         *error = Ecu_CommandFault(ecu, arg, count);
+    }
+    else if (strcmp(tokens[1], "diag") == 0)
+    {
+        *error = Diag_Command(&ecu->diag, arg, count, bus_fd);
     }
     else if (strcmp(tokens[1], "restart") == 0)
     {
@@ -780,6 +788,7 @@ void Ecu_Start(Ecu *ecu, uint64_t now_ns)
                sizeof(ecu->messages[i].initial));
         ecu->messages[i].due_ns = now_ns;
     }
+    Diag_Start(&ecu->diag);
     ecu->state = ECU_RUNNING;
 }
 
@@ -874,8 +883,14 @@ void Ecu_OnFrame(Ecu *ecu, const TrafficFrame *frame, uint64_t now_ns)
         }
     }
 
+    if (Diag_IsOwn(&ecu->diag, frame) != 0U)
+    {
+        ecu->statistics.on_bus++;
+        return;
+    }
+
     ecu->statistics.received++;
-    if (frame->remote != 0U)
+    if ((frame->remote != 0U) || (Diag_OnFrame(&ecu->diag, frame, now_ns) != 0U))
     {
         return;
     }
@@ -956,12 +971,12 @@ uint8_t Ecu_NextFrame(Ecu *ecu, uint64_t now_ns, TrafficFrame *frame)
     EcuPending *next = NULL;
     uint32_t i;
 
-    if ((ecu->state != ECU_RUNNING) || (ecu->pending_count == 0U))
+    if (ecu->state != ECU_RUNNING)
     {
         return 0U;
     }
 
-    for (i = 0U; i < ECU_PENDING; i++)
+    for (i = 0U; (ecu->pending_count != 0U) && (i < ECU_PENDING); i++)
     {
         EcuPending *entry = &ecu->pending[i];
 
@@ -975,7 +990,13 @@ uint8_t Ecu_NextFrame(Ecu *ecu, uint64_t now_ns, TrafficFrame *frame)
     }
     if (next == NULL)
     {
-        return 0U;
+        /* Messages first: a long answer must not hold up the cycles. */
+        if (Diag_NextFrame(&ecu->diag, now_ns, frame) == 0U)
+        {
+            return 0U;
+        }
+        ecu->statistics.sent++;
+        return 1U;
     }
 
     *frame = next->frame;
@@ -1000,7 +1021,8 @@ int Ecu_Describe(const Ecu *ecu, uint32_t fifo_lost, char *text, size_t size)
     return snprintf(text, size,
                     "ECUSTAT state=%s msgs=%lu rules=%lu sent=%lu onBus=%lu rx=%lu "
                     "answers=%lu waiting=%lu faults=%lu restarts=%lu "
-                    "short=%lu dropped=%lu fifoLost=%lu\r\n",
+                    "short=%lu dropped=%lu fifoLost=%lu "
+                    "requests=%lu updates=%lu session=%u\r\n",
                     state_name[ecu->state],
                     (unsigned long)messages, (unsigned long)ecu->rule_count,
                     (unsigned long)s->sent, (unsigned long)s->on_bus,
@@ -1008,5 +1030,7 @@ int Ecu_Describe(const Ecu *ecu, uint32_t fifo_lost, char *text, size_t size)
                     (unsigned long)ecu->pending_count,
                     (unsigned long)s->faults, (unsigned long)s->restarts,
                     (unsigned long)s->too_short, (unsigned long)s->dropped,
-                    (unsigned long)fifo_lost);
+                    (unsigned long)fifo_lost,
+                    (unsigned long)ecu->diag.requests, (unsigned long)ecu->diag.updates,
+                    (unsigned int)ecu->diag.session);
 }

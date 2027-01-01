@@ -592,6 +592,7 @@ static uint8_t Diag_Session(Diag *diag, DiagCall *call)
     }
     diag->session = call->sub;
     diag->unlocked = 0U;
+    diag->loading = 0U;
     Diag_PutByte(call, call->sub);
     Diag_Put(call, timing, sizeof(timing));
     return 0U;
@@ -872,7 +873,11 @@ static uint8_t Diag_Routine(Diag *diag, DiagCall *call)
         good = ((call->length == 8U) &&
                 (Diag_Crc32(Diag_Memory(diag, diag->load_start, size), size) ==
                  Diag_Big(&call->data[4], 4U))) ? 1U : 0U;
-        diag->updates += good;
+        if ((good != 0U) && (diag->counted == 0U))
+        {
+            diag->updates++;
+            diag->counted = 1U;
+        }
         Diag_PutByte(call, (good != 0U) ? 0U : 1U);
         return 0U;
     }
@@ -907,7 +912,7 @@ static uint8_t Diag_LoadBegin(Diag *diag, DiagCall *call)
     diag->load_end = address + size;
     diag->load_block = 1U;
     diag->loading = 1U;
-    diag->loaded = 1U;
+    diag->loaded = 0U;         /* not before 0x37 */
     Diag_PutByte(call, 0x20U);
     Diag_PutByte(call, DIAG_BLOCK >> 8);
     Diag_PutByte(call, DIAG_BLOCK & 0xFFU);
@@ -916,11 +921,17 @@ static uint8_t Diag_LoadBegin(Diag *diag, DiagCall *call)
 
 static uint8_t Diag_LoadBlock(Diag *diag, DiagCall *call)
 {
+    uint8_t error;
     uint32_t size;
 
     if (call->length < 2U)
     {
         return WRONG_LENGTH;
+    }
+    error = Diag_MayUpdate(diag);
+    if (error != 0U)
+    {
+        return error;
     }
     if (diag->loading == 0U)
     {
@@ -949,11 +960,19 @@ static uint8_t Diag_LoadBlock(Diag *diag, DiagCall *call)
 
 static uint8_t Diag_LoadEnd(Diag *diag)
 {
+    uint8_t error = Diag_MayUpdate(diag);
+
+    if (error != 0U)
+    {
+        return error;
+    }
     if ((diag->loading == 0U) || (diag->load_address != diag->load_end))
     {
         return WRONG_ORDER;
     }
     diag->loading = 0U;
+    diag->loaded = 1U;
+    diag->counted = 0U;
     return 0U;
 }
 
@@ -1462,6 +1481,7 @@ uint8_t Diag_OnFrame(Diag *diag, const TrafficFrame *frame, uint64_t now_ns)
         {
             diag->session = 1U;
             diag->unlocked = 0U;
+            diag->loading = 0U;
         }
         Diag_OnRequestFrame(diag, frame, now_ns);
     }

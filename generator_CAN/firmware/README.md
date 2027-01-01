@@ -2,8 +2,9 @@
 
 `generator_CAN.hex` is built from commit f9f7ed3 (Debug settings, `-O0`,
 arm-none-eabi-gcc from Ubuntu, not CubeIDE). It adds the fixes of the December
-review. **Not tried on a board yet.** The version before it (master until January
-2027, built from ecd4d08) passed on the board on Linux and Windows, 2026-12-27.
+review. Passed on the board with BusAnalizerII on Linux, 2027-01-01: the generator
+suites, the emulated ECU and its update, the USB console. Not tried on Windows; the
+version before it (built from ecd4d08) passed there, 2026-12-27.
 
 sha256: `4975aa22e36f4f25836338cbb93e0e267046fc033a1d049411fb2662cf00e2d4`
 

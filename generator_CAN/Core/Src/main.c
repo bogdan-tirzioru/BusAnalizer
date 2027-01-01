@@ -35,8 +35,9 @@
 /* USER CODE BEGIN PD */
 #define GENERATOR_CAN_BITRATE_1M   1000000UL
 #define GENERATOR_CAN_DBITRATE_5M  5000000UL
-/* A full TX FIFO at the slowest bit rate needs about 40 ms. */
-#define GENERATOR_CAN_DRAIN_MS     100U
+/* Longest wait for a full TX FIFO: 32 frames of at most 750 bits, CAN FD with 64
+ * bytes and all stuff bits. At 125 kbit/s without a faster data rate 192 ms. */
+#define GENERATOR_CAN_DRAIN_MS(bitrate) (100U + ((32U * 750U * 1000U) / (bitrate)))
 #define GENERATOR_CAN_BUSOFF_MS    100U
 /* USER CODE END PD */
 
@@ -466,7 +467,7 @@ HAL_StatusTypeDef Generator_CAN_Drain(void)
     Generator_CAN_ServiceRx();
     StressControl_PumpUart();
 
-    if ((HAL_GetTick() - start) > GENERATOR_CAN_DRAIN_MS)
+    if ((HAL_GetTick() - start) > GENERATOR_CAN_DRAIN_MS(generator_nominal_bitrate))
     {
       return HAL_TIMEOUT;
     }

@@ -290,6 +290,42 @@ static void TestLong(void)
     CHECK((Ecu_NextFrame(&ecu, now, &f) != 0U) && (f.data[0] == 0x32U));
 }
 
+/* An update counts once, with all its data, and ends with its session. */
+static void TestUpdate(void)
+{
+    /* CRC-32 of 01 02 03 04, and of four bytes FF */
+    static const char good[] = "\x31\x01\x02\x02\xB6\x3C\xFB\xCD";
+    static const char empty[] = "\x31\x01\x02\x02\xFF\xFF\xFF\xFF";
+
+    Load(table);
+    ASK("\x10\x02", "\x50\x02\x00\x32\x01\xF4");
+    ASK("\x27\x02\x48\x6E\x0C\x22", "\x67\x02");
+    ASK("\x31\x01\xFF\x00\x44\x08\x00\x00\x00\x00\x00\x00\x04", "\x71\x01\xFF\x00\x00");
+    ASK("\x34\x00\x44\x08\x00\x00\x00\x00\x00\x00\x04", "\x74\x20\x04\x02");
+    ASK(empty, "\x7F\x31\x24");                             /* no data yet */
+    ASK("\x36\x01\x01\x02\x03\x04", "\x76\x01");
+    ASK(good, "\x7F\x31\x24");                              /* not ended */
+    ASK("\x37", "\x77");
+    ASK(good, "\x71\x01\x02\x02\x00");
+    ASK(good, "\x71\x01\x02\x02\x00");
+    CHECK(ecu.diag.updates == 1U);
+
+    ASK("\x34\x00\x44\x08\x00\x00\x00\x00\x00\x00\x04", "\x74\x20\x04\x02");
+    ASK("\x10\x01", "\x50\x01\x00\x32\x01\xF4");
+    ASK("\x36\x01\x09\x09\x09\x09", "\x7F\x36\x7F");
+    ASK("\x37", "\x7F\x37\x7F");
+    ASK("\x10\x02", "\x50\x02\x00\x32\x01\xF4");
+    ASK("\x36\x01\x09\x09\x09\x09", "\x7F\x36\x33");
+    ASK("\x27\x02\x48\x6E\x0C\x22", "\x67\x02");
+    ASK("\x36\x01\x09\x09\x09\x09", "\x7F\x36\x24");
+    ASK("\x23\x24\x08\x00\x00\x00\x00\x04", "\x63\x01\x02\x03\x04");
+
+    ASK("\x34\x00\x44\x08\x00\x00\x00\x00\x00\x00\x04", "\x74\x20\x04\x02");
+    now += 6000U * MS;                                       /* the session ends */
+    ASK("\x36\x01\x09\x09\x09\x09", "\x7F\x36\x7F");
+    CHECK(ecu.diag.loading == 0U);
+}
+
 /* Classic CAN, and pauses and blocks as the tester asks for them. */
 static void TestFlow(void)
 {
@@ -419,6 +455,7 @@ int main(void)
     TestCommands();
     TestServices();
     TestLong();
+    TestUpdate();
     TestFlow();
     TestFaults();
     TestXcp();

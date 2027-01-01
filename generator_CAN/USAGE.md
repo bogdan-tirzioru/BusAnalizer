@@ -249,6 +249,9 @@ minicom -D /dev/serial/by-id/usb-BusAnalizer_BusAnalizer_CAN_generator_*-if00
 On Windows 10 and 11 it is a COM port, without installing a driver. Firmware from
 before 2026-12-26 doesn't work there: the COM port shows code 10.
 
+A program that opens the port begins with an empty line: half a command that the one
+before left behind is not carried out. Ctrl+X does the same by hand.
+
 The same connector powers the board. USB 5 V and pin 1 of SV1 are one net, so
 do not feed 5 V from the UART adapter while USB is connected.
 
@@ -492,7 +495,10 @@ ecu diag ids|xcp|data ...|code ... off
   (erase FF00, 34, 36, 37, check 0202 with CRC-32) never touches the firmware of
   this board.
 - XCP: reading and writing by polling, calibration page, seed and key. No DAQ.
-- `ecu status` shows `requests`, `updates` (complete ones) and the `session`.
+- An update ends with its session, at service 10 and after 5 s without a request. It
+  then begins again with 34. It can be checked after 37.
+- `ecu status` shows `requests`, `updates` (complete ones, each counted once) and
+  the `session`.
 
 - A signal is written as in a DBC file: `<start>|<bits>@<1 Intel, 0 Motorola><+ or ->`.
   Values are raw and decimal.

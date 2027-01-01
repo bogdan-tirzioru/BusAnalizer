@@ -21,6 +21,9 @@ static UsbConsoleRing rx_ring;
 static uint8_t tx_chunk[USB_CONSOLE_CHUNK];
 static volatile uint8_t port_open = 0U;
 static volatile uint8_t rx_held = 0U;
+/* A packet that did not fit into the ring: it waits in the buffer of the class. */
+static const uint8_t *rx_waiting = NULL;
+static uint32_t rx_waiting_size = 0U;
 
 static uint32_t UsbConsole_Used(const UsbConsoleRing *ring)
 {
@@ -33,30 +36,72 @@ static void UsbConsole_ArmReceive(void)
     (void)USBD_CDC_ReceivePacket(&hUsbDeviceHS);
 }
 
-void UsbConsole_OnInit(void)
+/* One byte more than a packet, for USB_CONSOLE_CANCEL. */
+static uint8_t UsbConsole_HasRoom(void)
 {
-    /* The class arms the first reception itself. */
-    port_open = 0U;
-    rx_held = 0U;
+    return ((USB_CONSOLE_RING_SIZE - UsbConsole_Used(&rx_ring)) >
+            USB_CONSOLE_PACKET) ? 1U : 0U;
 }
 
-void UsbConsole_OnLineState(uint16_t value)
-{
-    port_open = ((value & USB_CONSOLE_DTR) != 0U) ? 1U : 0U;
-}
-
-void UsbConsole_OnReceive(const uint8_t *data, uint32_t size)
+static void UsbConsole_Store(const uint8_t *data, uint32_t size)
 {
     uint32_t i;
 
-    /* There is always room: reception is armed only with a free packet. */
     for (i = 0U; i < size; i++)
     {
         rx_ring.data[rx_ring.head % USB_CONSOLE_RING_SIZE] = data[i];
         rx_ring.head++;
     }
+}
 
-    if ((USB_CONSOLE_RING_SIZE - UsbConsole_Used(&rx_ring)) >= USB_CONSOLE_PACKET)
+/* Only complete lines of the program before are carried out. */
+static void UsbConsole_StartLine(void)
+{
+    static const uint8_t cancel = USB_CONSOLE_CANCEL;
+    uint32_t used = UsbConsole_Used(&rx_ring);
+
+    if ((used < USB_CONSOLE_RING_SIZE) &&
+        ((used == 0U) ||
+         (rx_ring.data[(rx_ring.head - 1U) % USB_CONSOLE_RING_SIZE] != cancel)))
+    {
+        UsbConsole_Store(&cancel, 1U);
+    }
+}
+
+void UsbConsole_OnInit(void)
+{
+    /* The class arms the first reception itself. */
+    port_open = 0U;
+    rx_held = 0U;
+    rx_waiting = NULL;
+    UsbConsole_StartLine();
+}
+
+void UsbConsole_OnLineState(uint16_t value)
+{
+    uint8_t open = ((value & USB_CONSOLE_DTR) != 0U) ? 1U : 0U;
+
+    if ((open != 0U) && (port_open == 0U))
+    {
+        UsbConsole_StartLine();
+    }
+    port_open = open;
+}
+
+void UsbConsole_OnReceive(const uint8_t *data, uint32_t size)
+{
+    /* Reception is armed only with a free packet, except for the first one after
+     * UsbConsole_OnInit(). */
+    if (UsbConsole_HasRoom() == 0U)
+    {
+        rx_waiting = data;
+        rx_waiting_size = size;
+        rx_held = 1U;
+        return;
+    }
+    UsbConsole_Store(data, size);
+
+    if (UsbConsole_HasRoom() != 0U)
     {
         UsbConsole_ArmReceive();
     }
@@ -118,12 +163,18 @@ void UsbConsole_Poll(void)
 
     if ((hUsbDeviceHS.dev_state == USBD_STATE_CONFIGURED) && (hcdc != NULL))
     {
-        if ((rx_held != 0U) &&
-            ((USB_CONSOLE_RING_SIZE - UsbConsole_Used(&rx_ring)) >=
-             USB_CONSOLE_PACKET))
+        if ((rx_held != 0U) && (UsbConsole_HasRoom() != 0U))
         {
-            rx_held = 0U;
-            UsbConsole_ArmReceive();
+            if (rx_waiting != NULL)
+            {
+                UsbConsole_Store(rx_waiting, rx_waiting_size);
+                rx_waiting = NULL;
+            }
+            if (UsbConsole_HasRoom() != 0U)
+            {
+                rx_held = 0U;
+                UsbConsole_ArmReceive();
+            }
         }
 
         size = UsbConsole_Used(&tx_ring);

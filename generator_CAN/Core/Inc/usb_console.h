@@ -15,6 +15,11 @@ extern "C" {
  * long command lists arrive complete.
  */
 
+/* Comes out of UsbConsole_ReadByte() where a program opened the port or the cable
+ * was plugged in: what the one before typed without its end is not to be used. The
+ * same character from a program cancels its line, as in other consoles. */
+#define USB_CONSOLE_CANCEL 0x18U
+
 /* Main loop. */
 void UsbConsole_Write(const uint8_t *data, uint32_t size);
 uint8_t UsbConsole_ReadByte(uint8_t *byte);

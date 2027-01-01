@@ -520,3 +520,17 @@ can fd 1m 5m            FD+BRS, 1M / 5M, 64 bytes
 1..99                   rate-limited traffic
 100                     maximum traffic
 ```
+
+
+### USB console session boundary
+
+The USB CDC host must assert DTR to send commands. A DTR transition, USB
+initialization or disconnect discards outstanding input and invalidates a
+partially entered command; the UART command parser is unaffected. Host test:
+
+```sh
+cd generator_CAN/tests
+gcc -Wall -Wextra -Werror -Iusb_console_stubs -I../Core/Inc \
+    test_usb_console.c ../Core/Src/usb_console.c -o /tmp/test_usb_console
+/tmp/test_usb_console
+```

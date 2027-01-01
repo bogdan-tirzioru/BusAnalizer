@@ -1,6 +1,7 @@
 #include "usb_console.h"
 
 #include "usbd_cdc_if.h"
+#include <stddef.h>
 
 #define USB_CONSOLE_RING_SIZE   4096U   /* power of two */
 #define USB_CONSOLE_PACKET      64U     /* Full Speed bulk packet */
@@ -21,6 +22,7 @@ static UsbConsoleRing rx_ring;
 static uint8_t tx_chunk[USB_CONSOLE_CHUNK];
 static volatile uint8_t port_open = 0U;
 static volatile uint8_t rx_held = 0U;
+static volatile uint32_t rx_generation;
 
 static uint32_t UsbConsole_Used(const UsbConsoleRing *ring)
 {
@@ -33,23 +35,45 @@ static void UsbConsole_ArmReceive(void)
     (void)USBD_CDC_ReceivePacket(&hUsbDeviceHS);
 }
 
+/* USB IRQ only: the main loop reads the ring and generation together. */
+static void UsbConsole_ResetInput(void)
+{
+    rx_ring.tail = rx_ring.head;
+    rx_generation++;
+}
+
 void UsbConsole_OnInit(void)
 {
     /* The class arms the first reception itself. */
     port_open = 0U;
     rx_held = 0U;
+    UsbConsole_ResetInput();
 }
 
 void UsbConsole_OnLineState(uint16_t value)
 {
-    port_open = ((value & USB_CONSOLE_DTR) != 0U) ? 1U : 0U;
+    uint8_t open = ((value & USB_CONSOLE_DTR) != 0U) ? 1U : 0U;
+    if (open != port_open)
+    {
+        UsbConsole_ResetInput();
+        port_open = open;
+    }
 }
 
 void UsbConsole_OnReceive(const uint8_t *data, uint32_t size)
 {
     uint32_t i;
 
-    /* There is always room: reception is armed only with a free packet. */
+    /* Treat an unexpected oversized packet as a broken input stream. */
+    if (size > (USB_CONSOLE_RING_SIZE - UsbConsole_Used(&rx_ring)))
+    {
+        UsbConsole_ResetInput();
+        size = 0U;
+    }
+    if (port_open == 0U)
+    {
+        size = 0U;
+    }
     for (i = 0U; i < size; i++)
     {
         rx_ring.data[rx_ring.head % USB_CONSOLE_RING_SIZE] = data[i];
@@ -66,16 +90,20 @@ void UsbConsole_OnReceive(const uint8_t *data, uint32_t size)
     }
 }
 
-uint8_t UsbConsole_ReadByte(uint8_t *byte)
+uint8_t UsbConsole_ReadByte(uint8_t *byte, uint32_t *generation)
 {
-    if (UsbConsole_Used(&rx_ring) == 0U)
-    {
-        return 0U;
-    }
+    uint8_t got = 0U;
 
-    *byte = rx_ring.data[rx_ring.tail % USB_CONSOLE_RING_SIZE];
-    rx_ring.tail++;
-    return 1U;
+    HAL_NVIC_DisableIRQ(OTG_HS_IRQn);
+    *generation = rx_generation;
+    if (UsbConsole_Used(&rx_ring) != 0U)
+    {
+        *byte = rx_ring.data[rx_ring.tail % USB_CONSOLE_RING_SIZE];
+        rx_ring.tail++;
+        got = 1U;
+    }
+    HAL_NVIC_EnableIRQ(OTG_HS_IRQn);
+    return got;
 }
 
 void UsbConsole_Write(const uint8_t *data, uint32_t size)

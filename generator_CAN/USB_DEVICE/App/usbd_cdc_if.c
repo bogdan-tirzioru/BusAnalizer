@@ -173,6 +173,7 @@ static int8_t CDC_Init_HS(void)
 static int8_t CDC_DeInit_HS(void)
 {
   /* USER CODE BEGIN 9 */
+  UsbConsole_OnInit();
   return (USBD_OK);
   /* USER CODE END 9 */
 }

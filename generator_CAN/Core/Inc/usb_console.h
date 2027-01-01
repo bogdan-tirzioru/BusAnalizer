@@ -17,7 +17,8 @@ extern "C" {
 
 /* Main loop. */
 void UsbConsole_Write(const uint8_t *data, uint32_t size);
-uint8_t UsbConsole_ReadByte(uint8_t *byte);
+/* generation changes at disconnect/DTR transition, invalidating partial lines. */
+uint8_t UsbConsole_ReadByte(uint8_t *byte, uint32_t *generation);
 void UsbConsole_Poll(void);
 
 /* USB interrupt, called from usbd_cdc_if.c. */

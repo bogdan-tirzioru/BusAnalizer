@@ -92,7 +92,7 @@ typedef struct
     uint64_t silent_until_ns;  /* restart after an ECU reset               */
     uint8_t reset_wanted;      /* once the answer is out                   */
     uint8_t loading;           /* between 0x34 and 0x37                    */
-    uint8_t loaded;            /* a download began since the last erase    */
+    uint8_t loaded;            /* 0 none, 1 exited, 2 verified              */
     uint32_t load_address;
     uint32_t load_end;
     uint32_t load_start;

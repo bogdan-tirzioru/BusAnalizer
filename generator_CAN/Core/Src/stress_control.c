@@ -53,6 +53,7 @@ static Ecu ecu;
 
 static CommandLine uart_line;
 static CommandLine usb_line;
+static uint32_t usb_generation;
 static uint8_t uart_ring[STRESS_CONTROL_UART_RING_SIZE];
 static uint32_t uart_ring_head = 0U;
 static uint32_t uart_ring_tail = 0U;
@@ -671,8 +672,20 @@ void StressControl_Poll(void)
         StressControl_HandleByte(&uart_line, ch);
     }
 
-    while (UsbConsole_ReadByte(&ch) != 0U)
+    for (;;)
     {
+        uint32_t generation;
+        uint8_t got = UsbConsole_ReadByte(&ch, &generation);
+        if (generation != usb_generation)
+        {
+            usb_line.length = 0U;
+            usb_line.too_long = 0U;
+            usb_generation = generation;
+        }
+        if (got == 0U)
+        {
+            break;
+        }
         StressControl_HandleByte(&usb_line, ch);
     }
 

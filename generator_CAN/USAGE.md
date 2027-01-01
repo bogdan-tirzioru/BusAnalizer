@@ -495,8 +495,8 @@ ecu diag ids|xcp|data ...|code ... off
   (erase FF00, 34, 36, 37, check 0202 with CRC-32) never touches the firmware of
   this board.
 - XCP: reading and writing by polling, calibration page, seed and key. No DAQ.
-- An update ends with its session: after 10 or 5 s without a request it begins
-  again with 34. It can be checked after 37.
+- An update ends with its session, at service 10 and after 5 s without a request. It
+  then begins again with 34. It can be checked after 37.
 - `ecu status` shows `requests`, `updates` (complete ones, each counted once) and
   the `session`.
 

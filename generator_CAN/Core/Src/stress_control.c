@@ -673,6 +673,12 @@ void StressControl_Poll(void)
 
     while (UsbConsole_ReadByte(&ch) != 0U)
     {
+        if (ch == USB_CONSOLE_CANCEL)
+        {
+            usb_line.length = 0U;
+            usb_line.too_long = 0U;
+            continue;
+        }
         StressControl_HandleByte(&usb_line, ch);
     }
 
